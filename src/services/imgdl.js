@@ -31,6 +31,9 @@ const MAX_PARALLEL = 2
 let active = 0
 // 缓存目录只建一次（旧实现每张图都要 mkdir + rm 两条 shell）
 let dirReady = false
+// 清理代次：每清一次 +1。正在轮询的下载看到它变了就立刻放弃，
+// 否则那些任务会在清理后又把文件写回来、白等 30 秒超时
+let cacheEpoch = 0
 
 function ensureImgDir() {
   if (dirReady) return
@@ -157,7 +160,10 @@ async function downloadOne(u, key, ext, outPath) {
   execShell('printf %s ' + shq(script) + ' > ' + shq(shPath) + '; setsid sh ' + shq(shPath))
 
   const deadline = Date.now() + 30000
+  const epoch = cacheEpoch
   while (Date.now() < deadline) {
+    // 用户点了「清理已下载图片」：这一轮结果作废，别再等下去
+    if (cacheEpoch !== epoch) return false
     if (await existsNonEmpty(flagPath)) break
     await sleep(220)
   }
@@ -259,5 +265,49 @@ export async function cropView(filePath, x, y, w, h, iw, ih) {
   execShell('rm -f ' + shq(old) + ' 2>/dev/null; true')
   if (!ok) return { ok: false, error: '放大视图生成失败' }
   return { ok: true, path: 'file://' + out }
+}
+
+// ---------- 图片缓存清理（设置 → 数据与备份 → 已下载图片）----------
+
+// 缓存目录当前占用（字节）。execShell 没有回显，只能让 du 写文件再读回来。
+export async function imageCacheSize() {
+  ensureImgDir()
+  const f = IMG_DIR + '/size.txt'
+  execShell('du -sk ' + shq(IMG_DIR) + ' 2>/dev/null | cut -f1 > ' + shq(f) + '; true')
+  const t = await readText(f, 3)
+  const kb = parseInt(String(t || '').replace(/[^0-9]/g, ''), 10) || 0
+  execShell('rm -f ' + shq(f) + ' 2>/dev/null; true')
+  return kb * 1024
+}
+
+// 清空已下载的图片。返回清掉了多少字节（清理前的占用，统计失败是 0）。
+//
+// 四件事都要做，漏一件就会出现"清了但还在"：
+//   1. 清 urlCache —— 否则渲染层还从内存映射里拿到已删文件的 file:// 路径，
+//      图片全变空白且永远不会重下；
+//   2. cacheEpoch++ —— 正在轮询的下载立刻收手，不会等满 30 秒；
+//   3. 排队中的任务逐个 resolve(false) —— 否则 fetchImage 的 await 永远挂着，
+//      并发槽位被永久占满；
+//   4. 删完延迟再删一遍 —— curl/ffmpeg 是 setsid 起的独立进程，杀不掉，
+//      它跑完仍会把成品写回目录，等它落盘后再清一次才干净。
+export async function clearImageCache() {
+  const bytes = await imageCacheSize()
+  cacheEpoch++
+  const ks = Object.keys(urlCache)
+  for (let i = 0; i < ks.length; i++) delete urlCache[ks[i]]
+  const ks2 = Object.keys(inflight)
+  for (let i = 0; i < ks2.length; i++) delete inflight[ks2[i]]
+  while (queue.length) {
+    const it = queue.shift()
+    try { it.resolve(false) } catch (e) { /* 已 resolve 过就算了 */ }
+  }
+  const ks3 = Object.keys(sizeCache)
+  for (let i = 0; i < ks3.length; i++) delete sizeCache[ks3[i]]
+  // viewSeq 不重置：查看器的文件名靠它自增，重名会让 <image> 认成同一张不刷新
+  const wipe = 'rm -rf ' + shq(IMG_DIR) + '/* 2>/dev/null; true'
+  execShell(wipe)
+  dirReady = false
+  setTimeout(function () { execShell(wipe) }, 1200)
+  return { ok: true, bytes: bytes }
 }
 

@@ -1,6 +1,6 @@
 // LaTeX 处理（纯函数）
 //
-// 真机实测结论（详见 pages/latexlab 诊断页，36 条语料 × 7 屏截图）：
+// 真机实测结论（诊断页逐条截图比对得出）：
 //   1) 固件内置 LaTeX 引擎确实能排：分式/根式/积分/求和/极限/希腊字母/上下标/
 //      \mathbb{R}/\mathcal{L}/\text{中文}/\begin{cases}/\begin{pmatrix} 全部出图；
 //   2) **字号固定、不可缩放**：给 <richtext> 或 <latex> 加 font-size（12/15/18/22/26/30px）

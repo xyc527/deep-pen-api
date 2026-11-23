@@ -14,30 +14,6 @@
             <div class="st-btn" @click="back"><text class="st-btntxt">返回</text></div>
         </div>
 
-        <!-- 模式切换：**不属于任何分类页**，单独放外层。
-             它换的是"整套设置+记录用哪一份"，不是一个设置项。 -->
-        <div class="st-switch">
-            <text class="st-swlabel">模式</text>
-            <div :class="modeChipClass('chat')" @click="pickMode('chat')">
-                <text :class="modeTxtClass('chat')">聊天</text>
-            </div>
-            <div :class="modeChipClass('role')" @click="pickMode('role')">
-                <text :class="modeTxtClass('role')">扮演</text>
-            </div>
-            <text class="st-swhint">{{ modeHint }}</text>
-        </div>
-
-        <!-- 人设：只有扮演模式才有。切人设 = 连设置带记录一起换。
-             这里只放"切换"；新建 / 改名 / 导入导出都在「人设与角色」那张卡里
-             —— 同一屏给两个入口进同一页，用户会以为是两个不同的地方。 -->
-        <div v-if="isRole" class="st-switch">
-            <text class="st-swlabel">人设</text>
-            <div v-for="(p, pi) in personaChips" :key="p.id" :class="personaChipClass(p.id)" @click="pickPersona(p.id)">
-                <text :class="personaTxtClass(p.id)">{{ p.name }}</text>
-            </div>
-            <text class="st-swhint">{{ personaHint }}</text>
-        </div>
-
         <!-- 模型：常用项，放在外层直接换，不用进分类页 -->
         <div class="st-switch">
             <text class="st-swlabel">模型</text>
@@ -62,7 +38,7 @@
 </template>
 
 <script>
-import { loadChats, loadBalance, saveBalance, loadMemory, switchMode, switchPersona, getProfileKey, loadAmapKey } from '../../services/store.js'
+import { loadChats, loadBalance, saveBalance, loadMemory, loadAmapKey } from '../../services/store.js'
 import { sectionsFor, sectionStatus } from '../../lib/sections.js'
 import { navTo, log } from '../../services/platform.js'
 import { APP_VERSION } from '../../lib/appversion.js'
@@ -89,12 +65,10 @@ export default {
     data() {
         return         Object.assign(baseData(), {
             convCount: 0,
-            // 地图 Key 存在设备级文件里（不跟人设走），卡片上要显示"配没配"
+            // 地图 Key 存在设备级文件里，卡片上要显示"配没配"
             amapKey: '',
             hasBalance: false,
             memoryCount: 0,
-            // 切档案后要重新统计状态（对话数 / 余额 / 记忆都是分档案的）
-            statKey: '',
             // 分类页里清空记忆 / 导入存档后，卡片状态要跟着变（返回时不触发 onShow）
             memRev: 0,
             chatsRev: 0,
@@ -113,35 +87,20 @@ export default {
             if (!f || !f.ok || !f.apply) return {}
             return { height: f.stageH + 'px' }
         },
-        isRole() {
-            return !!(this.settings && this.settings.mode === 'role')
-        },
         sections() {
-            return sectionsFor(this.isRole ? 'role' : 'chat')
+            return sectionsFor('chat')
         },
         // 顶栏那行字：优先报保存状态，其次提示有未保存改动，最后才是常规说明
         topHint() {
             if (this.saveMsg) return this.saveMsg
             if (!this.isAutoSave && this.dirty) return '有改动未保存'
             if (!this.settings) return '读取中…'
-            return this.isRole ? '扮演模式 · 独立设置与记录' : '聊天模式 · 设置按类别分开'
+            return '设置按类别分开'
         },
         topHintClass() {
             if (this.saveMsg && this.saveMsg.indexOf('失败') >= 0) return 'st-sub-bad'
             if (this.leaveWarn || (!this.isAutoSave && this.dirty)) return 'st-sub-warn'
             return 'st-sub'
-        },
-        modeHint() {
-            return this.isRole ? '人设之间完全隔离' : '独立的设置与记录'
-        },
-        personaChips() {
-            const list = (this.settings && this.settings.personas) || []
-            return list.slice(0, 4)
-        },
-        personaHint() {
-            const n = ((this.settings && this.settings.personas) || []).length
-            if (!n) return '还没有人设，去「人设与角色」新建'
-            return n > 4 ? ('共 ' + n + ' 个 · 更多在「人设与角色」') : '切换即换设置与记录'
         },
         // 模型：外层直接换。最多摆 3 个，再多去「模型与参数」页
         modelChips() {
@@ -278,7 +237,6 @@ export default {
 
         // 卡片右下角那句状态：不用点进去也能看出哪块没配好
         async refreshStats() {
-            this.statKey = getProfileKey()
             try {
                 const convs = await loadChats()
                 this.convCount = convs ? convs.length : 0
@@ -308,57 +266,8 @@ export default {
                 convCount: this.convCount,
                 hasAmapKey: !!this.amapKey,
                 amapKeyMask: this.amapMask,
-                version: APP_VERSION,
-                personaName: s.personaName || ''
+                version: APP_VERSION
             })
-        },
-
-        // ---------- 模式 / 人设 ----------
-        pickMode(mode) {
-            if (!this.settings) return
-            const cur = this.isRole ? 'role' : 'chat'
-            if (cur === mode) return
-            // 有未保存改动就先别切：切过去之后手上这份已经不属于任何档案了
-            if (!this.isAutoSave && this.dirty) {
-                this.saveMsg = '先保存或放弃改动，再切模式'
-                return
-            }
-            const next = switchMode(mode)
-            if (!next) { this.saveMsg = '切换失败：写入被拒绝'; return }
-            this.adoptProfile(next)
-            log('mode ' + mode)
-        },
-
-        pickPersona(id) {
-            if (!this.settings || this.settings.personaId === id) return
-            if (!this.isAutoSave && this.dirty) {
-                this.saveMsg = '先保存或放弃改动，再切人设'
-                return
-            }
-            const next = switchPersona(id)
-            if (!next) { this.saveMsg = '切换失败：写入被拒绝'; return }
-            this.adoptProfile(next)
-            log('persona ' + id)
-        },
-
-        // 换了一份档案：整包换掉本地状态，指纹重算（否则「有未保存改动」会一直亮着）
-        adoptProfile(flat) {
-            this.settings = Object.assign({}, flat, {
-                params: Object.assign({}, flat.params),
-                memory: Object.assign({}, flat.memory)
-            })
-            this.savedSig = settingsSignature(flat)
-            this.dirty = false
-            this.leaveWarn = false
-            this.saveMsg = ''
-            this.convCount = 0
-            this.hasBalance = false
-            this.bal = null
-            this.period = null
-            this.refreshBalanceNow()
-            // 首页也要知道换人了：它手上的 Key / 模型 / 会话记录全都得换
-            publishSettings(this.settings)
-            this.refreshStats()
         },
 
         openSection(id) {
@@ -369,21 +278,6 @@ export default {
             }
             setSection(id)
             navTo('settingsx', {})
-        },
-
-        modeChipClass(mode) {
-            const cur = this.isRole ? 'role' : 'chat'
-            return cur === mode ? 'st-chip-on' : 'st-chip'
-        },
-        modeTxtClass(mode) {
-            const cur = this.isRole ? 'role' : 'chat'
-            return cur === mode ? 'st-chiptxt-on' : 'st-chiptxt'
-        },
-        personaChipClass(id) {
-            return this.settings && this.settings.personaId === id ? 'st-chip-on' : 'st-chip'
-        },
-        personaTxtClass(id) {
-            return this.settings && this.settings.personaId === id ? 'st-chiptxt-on' : 'st-chiptxt'
         },
 
         navToFn(target) {
@@ -503,7 +397,7 @@ export default {
     color: #0d1a12;
 }
 
-/* 模式 / 人设 切换行 */
+/* 外层芯片行（模型等） */
 .st-switch {
     flex-direction: row;
     align-items: center;

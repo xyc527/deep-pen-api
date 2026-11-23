@@ -4,7 +4,7 @@ import { holdIncompleteTail, stripInternalTags } from '../src/lib/text.js'
 import { splitMath, latexToUnicode, canTypeset, isBalanced, splitMathLines, estimateWidth, needsDisplayMath, looksLikeBareMath, tightenMathSpaces, topLevelBox } from '../src/lib/latex.js'
 import { inlineRuns, runsWithMath, parseBlocks, renderPlan, promoteInlineBlocks, needsPaperSheet, wrapCodeLines } from '../src/lib/md.js'
 import { defaultParams, buildBody, describeBody, scopeOf, clampNumber, parseStop, PARAM_MAP, modelOptions } from '../src/lib/params.js'
-import { normalizeSettings, normalizeBaseUrl, maskKey, isReady, settingsSignature, saveButtonState } from '../src/lib/settings.js'
+import { normalizeSettings, normalizeBaseUrl, maskKey, isReady, settingsSignature, saveButtonState, unwrapDoc } from '../src/lib/settings.js'
 import { buildApiMessages, newMessage, titleFrom, ensureTitle, trimMessages, summarizeUsage, planRegenerate, planEdit, findMessageIndex, normalizeChemUrl } from '../src/lib/chat.js'
 import { diffNewPhotos, addPhoto, removePhoto, sortByMtimeDesc, isImageName, formatSize } from '../src/lib/photos.js'
 import { billingPeriod, isHoliday, formatRemain, describePeriod, holidayTableYears, setTimeSkew, nowMs, applyHolidayDays, isMakeupWorkday, holidayYearFrom } from '../src/lib/peak.js'
@@ -17,11 +17,9 @@ import { judgeReadback, readbackHint } from '../src/lib/savecheck.js'
 import { normPath, mkdirChain } from '../src/lib/paths.js'
 import { planWrites, describeWriteFail, WRITE_ORDER } from '../src/lib/writeplan.js'
 import { APP_VERSION } from '../src/lib/appversion.js'
-import { normalizeDoc, emptyDoc, pickProfile, writeProfile, profileKey, setMode, addPersona, removePersona, setActivePersona, renamePersona, setPersonaCard, cloneProfile, personasBrief, findPersona, MAX_PERSONAS, DOC_VERSION } from '../src/lib/profile.js'
-import { normalizeCard, personaSystemPrompt, parsePersonaFile, nameFromFile, cardIsEmpty, greetingOf, CARD_ROWS } from '../src/lib/persona.js'
 import { sectionsFor, sectionById, hasGroup, sectionStatus } from '../src/lib/sections.js'
 import { normalizeMemory, memoryEntry, foldMessages, pruneNotes, memoryText, memorySummary, planCompression, notesAfter, MEMORY_DEFAULT } from '../src/lib/memory.js'
-import { buildSettingsDoc, buildRecordsDoc, parseSettingsArchive, parseRecordsArchive, detectKind, archiveSummary, profileFolder, stampText, buildPersonaCardDoc, buildPersonaSampleDoc, personaFileName, ROOT_DIR, EXPORT_DIR, IMPORT_DIR, PERSONA_DIR } from '../src/lib/archive.js'
+import { buildSettingsDoc, buildRecordsDoc, parseSettingsArchive, parseRecordsArchive, detectKind, archiveSummary, stampText, ROOT_DIR, EXPORT_DIR, IMPORT_DIR, EXPORT_FOLDER } from '../src/lib/archive.js'
 import { AMAP_BASE, AMAP_CODES, amapErrorText, amapReady, amapKeyOf, placeSearchUrl, placeAroundUrl, weatherUrl, geocodeUrl, regeoUrl, drivingUrl, parseAmap, poiList, weatherNow, weatherForecast, geocodeFirst, regeoText, routeBrief, fmtDistance, fmtDuration, poiSubtitle, weatherLine, weatherRows } from '../src/lib/amap.js'
 import { parseMapIntent, pickCity, pickRoute, pickPlace, formatMapContext, mapChipLabel } from '../src/lib/mapintent.js'
 import { plan, fitViewport, layout, getFit, setFit, isSaneScreen, normalizeScreen, DESIGN_W, DESIGN_H } from '../src/lib/fit.js'
@@ -364,6 +362,22 @@ function eq(a, b, name) {
   eq(normalizeSettings({}).whiteOnBlack, false, '白字黑底默认关')
   eq(normalizeSettings({ whiteOnBlack: true }).whiteOnBlack, true, '白字黑底可开')
   eq(normalizeSettings({ whiteOnBlack: 'true' }).whiteOnBlack, false, '字符串 true 不算开（只认布尔）')
+
+  // 老的双槽 settings.json（0.2.49 及以前）迁移：扮演模式已移除，只留一份设置
+  const v2 = {
+    version: 2, mode: 'role',
+    chat: { apiKey: 'sk-chat', baseUrl: 'https://api.deepseek.com/v1' },
+    role: { activeId: 'p1', personas: [{ id: 'p1', name: '小美', settings: { apiKey: 'sk-role' } }] }
+  }
+  eq(unwrapDoc(v2).apiKey, 'sk-chat', 'chat 槽有 Key 就用 chat 的（升级不改变聊天设置）')
+  const v2empty = {
+    version: 2, mode: 'role',
+    chat: { apiKey: '' },
+    role: { activeId: 'p2', personas: [{ id: 'p1', settings: { apiKey: 'sk-other' } }, { id: 'p2', settings: { apiKey: 'sk-active' } }] }
+  }
+  eq(unwrapDoc(v2empty).apiKey, 'sk-active', 'chat 槽没 Key、人设里有 → 取当前人设那份（不然升级后要重填）')
+  eq(unwrapDoc({ apiKey: 'sk-flat' }).apiKey, 'sk-flat', 'v1 扁平结构原样返回')
+  eq(unwrapDoc(null).apiKey, undefined, '空文件不炸')
 }
 
 // ---------- 跨页面 UI 状态 ----------
@@ -1257,16 +1271,13 @@ function msgSuite() {
 
 // ---------- 设置分类 ----------
 function sectionsSuite() {
-  eq(sectionsFor('chat').length, 7, '聊天模式 7 个分类页（含地图与天气）')
-  eq(sectionsFor('role').length, 7, '扮演模式多一个人设页')
-  eq(sectionsFor('role')[0].id, 'persona', '人设页排第一')
-  // 地图只在聊天模式：扮演模式要专注角色对话，不放设备类功能
-  ok(sectionsFor('chat').some((x) => x.id === 'tool'), '聊天模式有「地图与天气」页')
-  ok(!sectionsFor('role').some((x) => x.id === 'tool'), '扮演模式没有「地图与天气」页')
+  eq(sectionsFor('chat').length, 7, '7 个分类页（含地图与天气）')
+  eq(sectionsFor('role').length, 7, '没有扮演模式了：传什么都返回同一份')
+  ok(sectionsFor('chat').some((x) => x.id === 'tool'), '有「地图与天气」页')
   ok(hasGroup(sectionById('chat', 'tool'), 'tool'), '地图页含 tool 分组')
   eq(sectionStatus('tool', { hasAmapKey: false }), '未填高德 Key', '没配 Key 的地图卡片文案')
   ok(sectionStatus('tool', { hasAmapKey: true, amapKeyMask: '148c****021a' }).indexOf('148c****021a') >= 0, '配了 Key 显示掩码')
-  eq(sectionById('role', 'nope').id, 'persona', '未知分类回落到第一个')
+  eq(sectionById('chat', 'nope').id, 'conn', '未知分类回落到第一个')
   ok(hasGroup(sectionById('chat', 'talk'), 'memory'), '对话页包含记忆分组')
   ok(!hasGroup(sectionById('chat', 'view'), 'memory'), '界面页不含记忆分组')
 
@@ -1278,166 +1289,6 @@ function sectionsSuite() {
   ok(sectionStatus('conn', { hasKey: true, balanceText: '¥12.93' }).indexOf('有余额') < 0, '不再出现「有余额」')
   eq(sectionStatus('talk', { memoryOn: true, memoryCount: 3 }), '记忆已开 · 3 条', '记忆卡片状态')
   eq(sectionStatus('data', { convCount: 0 }), '还没有对话', '空对话状态')
-}
-
-// ---------- 设置档案（模式 / 人设）----------
-function profileSuite() {
-  // v1 老文件：整份就是聊天模式设置
-  const v1 = { apiKey: 'sk-123456789012', baseUrl: 'https://api.deepseek.com/v1', params: { model: 'x' }, updatedAt: 5 }
-  const d1 = normalizeDoc(v1)
-  eq(d1.version, DOC_VERSION, 'v1 文件升级到 v2 结构')
-  eq(d1.mode, 'chat', 'v1 文件默认聊天模式')
-  eq(d1.chat.apiKey, 'sk-123456789012', 'v1 的 Key 落进 chat 槽')
-  eq(d1.role.personas.length, 0, 'v1 文件没有预设人设')
-  eq(profileKey(d1), 'chat', '聊天模式档案名')
-
-  // 铺平：页面读到的就是 chat 那份
-  eq(pickProfile(d1).apiKey, 'sk-123456789012', '铺平后拿得到 Key')
-  eq(pickProfile(d1).mode, 'chat', '铺平后带模式标记')
-
-  // 写回只动当前槽
-  writeProfile(d1, Object.assign({}, pickProfile(d1), { apiKey: 'sk-new-key-000000' }))
-  eq(d1.chat.apiKey, 'sk-new-key-000000', '写回落在 chat 槽')
-
-  // 切到扮演模式：没有人设时自动建一个（否则界面会显示"没有 Key"，像坏了）
-  setMode(d1, 'role')
-  eq(d1.mode, 'role', '切到扮演模式')
-  eq(d1.role.personas.length, 1, '第一次进扮演模式自动建人设')
-  eq(d1.chat.apiKey, 'sk-new-key-000000', '建人设不影响聊天模式那份')
-
-  const p1 = d1.role.personas[0]
-  // 新建时只沿用"连接"这一段，参数 / 提示词仍是各自独立的默认值
-  eq(p1.settings.apiKey, 'sk-new-key-000000', '新人设沿用连接信息（各存一份）')
-  eq(p1.settings.params.model, 'deepseek-flash', '新人设的参数是默认值，不跟着聊天模式')
-  eq(profileKey(d1), 'role_' + p1.id, '扮演模式档案名带人设 id')
-
-  // 两个人设互不干扰
-  const id2 = addPersona(d1, { name: '小美' })
-  ok(!!id2, '新增人设返回 id')
-  eq(d1.role.personas.length, 2, '两个人设')
-  setActivePersona(d1, id2)
-  writeProfile(d1, Object.assign({}, pickProfile(d1), { apiKey: 'sk-mei-0000000000' }))
-  eq(findPersona(d1, id2).settings.apiKey, 'sk-mei-0000000000', '写入落在当前人设')
-  eq(findPersona(d1, p1.id).settings.apiKey, 'sk-new-key-000000', '另一个人设不受影响')
-
-  // 改名 / 改卡
-  ok(renamePersona(d1, id2, '阿美'), '改名成功')
-  eq(findPersona(d1, id2).name, '阿美', '名字已更新')
-  ok(!renamePersona(d1, id2, '   '), '空名字不生效')
-  ok(setPersonaCard(d1, id2, { name: '阿美', description: '温柔' }), '写角色卡')
-  eq(findPersona(d1, id2).card.description, '温柔', '角色卡字段已存')
-
-  // 「与 XX 一致」= 整包复制，之后各改各的
-  cloneProfile(d1.chat, 'role', d1)
-  eq(findPersona(d1, id2).settings.apiKey, 'sk-new-key-000000', '复制聊天模式设置到当前人设')
-  writeProfile(d1, Object.assign({}, pickProfile(d1), { apiKey: 'only-me' }))
-  eq(d1.chat.apiKey, 'sk-new-key-000000', '复制之后再改不会反向影响源')
-
-  // 上限
-  for (let i = 0; i < 20; i++) addPersona(d1, { name: 'p' + i })
-  eq(d1.role.personas.length, MAX_PERSONAS, '人设有数量上限')
-
-  // 删到最后一个人设时不允许（扮演模式没有"零人设"状态）
-  const d2 = normalizeDoc({ version: 2, mode: 'role', chat: {}, role: { activeId: 'a', personas: [{ id: 'a', name: 'A' }] } })
-  ok(!removePersona(d2, 'a'), '不能删掉最后一个人设')
-  const d3 = normalizeDoc({ version: 2, mode: 'role', chat: {}, role: { activeId: 'a', personas: [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }] } })
-  ok(removePersona(d3, 'a'), '有人设可删')
-  eq(d3.role.activeId, 'b', '删掉当前人设后自动指向剩下的')
-
-  // 指向不存在的人设 → 回落到第一个
-  const d4 = normalizeDoc({ version: 2, mode: 'role', chat: {}, role: { activeId: 'zzz', personas: [{ id: 'a', name: 'A' }] } })
-  eq(d4.role.activeId, 'a', 'activeId 失效时回落')
-
-  eq(personasBrief(d3).length, 1, '人设简介列表')
-}
-
-// ---------- 人设卡 ----------
-function personaSuite() {
-  const v2 = normalizeCard({
-    spec: 'chara_card_v2', spec_version: '2.0',
-    data: { name: '小美', description: '十七岁的邻居', personality: '害羞', scenario: '夏天的走廊', first_mes: '你回来啦', mes_example: 'U: 早\nA: 早呀', creator_notes: 'x', tags: ['日常'] }
-  })
-  eq(v2.name, '小美', 'v2 角色卡取到名字')
-  eq(v2.description, '十七岁的邻居', 'v2 取到设定')
-  eq(v2.firstMessage, '你回来啦', 'v2 取到开场白(first_mes)')
-  eq(v2.exampleDialogue.indexOf('早呀') >= 0, true, 'v2 取到示例对话(mes_example)')
-
-  const flat = normalizeCard({ name: '阿强', description: '程序员' })
-  eq(flat.name, '阿强', '扁平角色卡也能读')
-  ok(cardIsEmpty({}), '空卡判空')
-  ok(!cardIsEmpty(flat), '有名字不算空')
-
-  const sys = personaSystemPrompt(v2, '不要说教')
-  ok(sys.indexOf('小美') >= 0, '系统提示词里有人名')
-  ok(sys.indexOf('夏天的走廊') >= 0, '系统提示词带日常背景')
-  ok(sys.indexOf('不要跳出角色') >= 0, '提示词保留不跳出角色')
-  ok(sys.indexOf('【日常背景】') >= 0, '场景按“日常背景”注入')
-  ok(sys.indexOf('【场景】') < 0, '不再用“场景”这个戏剧化说法')
-  ok(sys.indexOf('不写旁白') >= 0 && sys.indexOf('不描写环境') >= 0, '提示词禁止旁白与环境描写')
-  ok(sys.indexOf('不用描写') >= 0, '背景声明“不用描写”')
-  ok(sys.indexOf('不要说教') >= 0, '补充要求接在后面')
-  ok(sys.indexOf('好感度') < 0, '没写自定义规则时不会凭空出现好感度')
-
-  // ---- 自定义字段：真实卡片的灵魂，以前被静默丢掉 ----
-  const whale = parsePersonaFile(JSON.stringify({
-    spec: 'chara_card_v2', spec_version: '2.0',
-    data: {
-      name: '蓝鲸损友娘', description: '圆滚滚的蓝色小鲸鱼',
-      personality: 'x'.repeat(1246),
-      affection_rules: '初始 LV1（0/100），最高 LV5',
-      tags: ['日常'], creator: '某人', character_version: '2.0'
-    }
-  }), 'whale.json')
-  ok(whale.ok, '带自定义字段的卡能导入')
-  eq(whale.card.personality.length, 1246, '1246 字的性格不再被 1200 截断')
-  ok(whale.card.custom.indexOf('【好感度规则】') >= 0, 'affection_rules 用中文标题')
-  ok(whale.card.custom.indexOf('最高 LV5') >= 0, '好感度规则内容保留')
-  ok(whale.card.custom.indexOf('某人') < 0, 'creator 这类元数据不进提示词')
-  eq(whale.card.customKeys.join(','), 'affection_rules', '记录自定义键名')
-  const wsys = personaSystemPrompt(whale.card)
-  ok(wsys.indexOf('最高 LV5') >= 0, '好感度规则进了系统提示词')
-  ok(wsys.indexOf('不写旁白') >= 0, '陪伴约束仍在')
-
-  const cat = normalizeCard({
-    name: '魅魔猫娘',
-    personality_tags: ['PLAYFUL', 'CATLIKE'],
-    roleplay_rules: { identity: '成年魅魔猫娘', catlike_behavior: true, mandatory_suffix: '主人~' },
-    timeout_signal: { trigger: 'TIMEOUT_SIGNAL', behavior: '立即暂停' }
-  })
-  ok(cat.custom.indexOf('PLAYFUL、CATLIKE') >= 0, '数组用顿号展开')
-  ok(cat.custom.indexOf('identity：成年魅魔猫娘') >= 0, '对象拆成 子键：值')
-  ok(cat.custom.indexOf('catlike_behavior：是') >= 0, '布尔转中文')
-  ok(cat.custom.indexOf('【扮演规则】') >= 0, 'roleplay_rules 有中文标题')
-  ok(cat.custom.indexOf('【暂停信号】') >= 0, 'timeout_signal 有中文标题')
-
-  const twice = normalizeCard(cat)
-  eq(twice.custom, cat.custom, '重复归一化不会把自定义块套两层')
-  eq(twice.customKeys.join(','), cat.customKeys.join(','), '重复归一化保留键名清单')
-
-  const outCard = buildPersonaCardDoc(whale.card)
-  eq(outCard.data.custom_rules, whale.card.custom, '导出带 custom_rules')
-  const backCard = parsePersonaFile(JSON.stringify(outCard), 'w.json')
-  eq(backCard.card.custom, whale.card.custom, '导出再导入不丢自定义规则')
-
-  eq(greetingOf(v2), '你回来啦', '开场白取得到')
-  eq(greetingOf({}), '', '没填开场白就是空')
-  eq(CARD_ROWS.filter((r) => r.key === 'scenario')[0].label, '日常背景', '编辑行叫“日常背景”')
-
-  eq(nameFromFile('/userdisk/a/温柔学姐_v2.json'), '温柔学姐 v2', '文件名转名字')
-  eq(nameFromFile('prompt.md'), 'prompt', '去掉扩展名')
-
-  const p = parsePersonaFile('你是一个猫娘，说话带喵。', 'cat.txt')
-  ok(p.ok, '文本提示词可解析')
-  eq(p.kind, 'prompt', '识别为提示词')
-  eq(p.card.name, 'cat', '名字取文件名')
-  ok(p.card.description.indexOf('猫娘') >= 0, '正文进设定')
-
-  const j = parsePersonaFile(JSON.stringify({ spec: 'chara_card_v2', data: { name: '阿花', description: '卖花' } }), 'a.json')
-  ok(j.ok, 'JSON 角色卡可解析')
-  eq(j.card.name, '阿花', 'JSON 角色卡名字')
-
-  ok(!parsePersonaFile('not json', 'x.json').ok, '坏 JSON 报错')
-  ok(!parsePersonaFile('x', 'x.png').ok, '不支持的扩展名报错')
 }
 
 // ---------- 上下文压缩与记忆 ----------
@@ -1521,7 +1372,7 @@ function archiveSuite() {
   }]
   const notes = [{ id: 'u0', at: 900, role: 'user', text: '更早的话' }]
 
-  const sd = buildSettingsDoc({ at: 1761000000000, mode: 'role', personaId: 'p_a', personaName: '小美', card: { name: '小美' }, settings: settings })
+  const sd = buildSettingsDoc({ at: 1761000000000, settings: settings })
   eq(sd.version, 1, '存档带版本号')
   ok(!!sd.exportDate, '存档带 exportDate')
   eq(detectKind(sd), 'settings', '设置档可被识别')
@@ -1531,17 +1382,13 @@ function archiveSuite() {
   eq(sp.settings.maxHistory, 8, '数值字段往返')
   eq(sp.settings.memory.lines, 30, '记忆设置往返')
   eq(sp.settings.params.model, 'deepseek-flash', '参数往返')
-  eq(sp.name, '小美', '人设名往返')
 
-  const rd = buildRecordsDoc({
-    at: 1761000000000, mode: 'role', personaId: 'p_a', personaName: '小美',
-    card: { name: '小美' }, settings: settings, personaPrompt: '扮演小美', convs: convs, notes: notes
-  })
+  const rd = buildRecordsDoc({ at: 1761000000000, settings: settings, convs: convs, notes: notes })
   eq(detectKind(rd), 'records', '记录档可被识别')
   eq(rd.data.gameData.playerProgress.conversationCount, 1, '记录档统计对话数')
   eq(rd.data.gameData.playerProgress.messageCount, 2, '记录档统计消息数（跳过 pending）')
   ok(rd.data.gameData.timeSystem.updatedAt > 0, '记录档带时间系统')
-  ok(rd.data.gameData.prompts.persona.indexOf('扮演') >= 0, '记录档带人设提示词')
+  ok(rd.data.gameData.prompts.system.indexOf('助手') >= 0, '记录档带系统提示词')
   // 需求明确：不要人物数值类字段
   ok(!rd.data.gameData.characterStats, '记录档没有 characterStats')
   ok(JSON.stringify(rd.data.gameData).indexOf('favorability') < 0, '记录档没有好感度')
@@ -1553,59 +1400,38 @@ function archiveSuite() {
   eq(rp.convs[0].messages.length, 2, '记录档消息数往返')
   eq(rp.convs[0].messages[1].reasoning, '思考', '思考过程往返')
   eq(rp.notes.length, 1, '记忆往返')
-  eq(rp.card.name, '小美', '记录档里也带角色卡')
 
   const info = archiveSummary(rd)
   eq(info.kind, 'records', '简介识别类型')
   eq(info.sessions, 1, '简介带对话数')
   eq(info.messages, 2, '简介带消息数')
 
-  eq(profileFolder('chat'), 'chat', '聊天模式导出目录名')
-  ok(profileFolder('role_p_abc123', '小美').indexOf('小美') === 0, '人设目录名带人设名')
+  eq(EXPORT_FOLDER, 'chat', '导出子目录固定 chat（老存档还在这里）')
   ok(stampText(1761000000000).length >= 16, '时间戳可读')
 
-  // 人设卡导出：能拷走、能导回来
-  const cd = buildPersonaCardDoc({ name: '小美', description: '隔壁的猫', personality: '懒', firstMessage: '喵', exampleDialogue: 'u:hi' })
-  eq(cd.spec, 'chara_card_v2', '人设卡用社区通用格式')
-  eq(cd.data.first_mes, '喵', '开场白写成 first_mes')
-  eq(cd.data.mes_example, 'u:hi', '对话示例写成 mes_example')
-  ok(cd.data.creator_notes.length > 0, '导出时补一条来源说明')
-  const back = parsePersonaFile(JSON.stringify(cd), '小美.json')
-  ok(back.ok, '导出的文件能被导入解析')
-  eq(back.name, '小美', '导出→导入名字不变')
-  eq(back.card.description, '隔壁的猫', '导出→导入设定不变')
-  eq(back.card.firstMessage, '喵', '导出→导入开场白不变')
-
-  eq(personaFileName('小 美/1'), '小_美_1.json', '文件名去掉路径符号、保留中文')
-  eq(personaFileName(''), 'persona.json', '空名字有兜底')
-  const sample = buildPersonaSampleDoc(1761000000000)
-  ok(parsePersonaFile(JSON.stringify(sample), 'sample_card.json').ok, '示例文件本身就能被导入')
-  ok(sample.data.creator_notes.indexOf('import') >= 0, '示例里写了导入路径')
+  // 老版本的存档里有 data.profile / profile.card，现在不写也不读 —— 但不能因此解析失败
+  const legacy = JSON.parse(JSON.stringify(sd))
+  legacy.data.profile = { id: 'p_a', name: '小美', card: { name: '小美' } }
+  const lp = parseSettingsArchive(JSON.stringify(legacy))
+  ok(lp.ok, '带 profile 的老设置档照样能解析')
+  eq(lp.settings.apiKey, 'sk-archive-000000', '老存档的 Key 读得回来')
+  const legacyR = JSON.parse(JSON.stringify(rd))
+  legacyR.data.profile = { id: 'p_a', name: '小美', card: { name: '小美' } }
+  legacyR.data.gameData.prompts.persona = '扮演小美'
+  ok(parseRecordsArchive(JSON.stringify(legacyR)).ok, '带人设字段的老记录档照样能解析')
 
   // 导出根目录必须在 Favorite 下：这是连电脑后用户唯一不用记应用名就能找到的地方
   // （注意设备上是首字母大写的 Favorite，路径大小写敏感）；
-  // 外面还要套一层应用名，三个子目录别直接铺在系统的 Favorite 根上
+  // 外面还要套一层应用名，子目录别直接铺在系统的 Favorite 根上
   eq(ROOT_DIR, '/userdisk/Favorite/deepseek-pen', '导出根目录是 Favorite/deepseek-pen')
   eq(EXPORT_DIR, '/userdisk/Favorite/deepseek-pen/export', '存档目录在应用目录/export')
   eq(IMPORT_DIR, '/userdisk/Favorite/deepseek-pen/import', '导入目录在应用目录/import')
-  eq(PERSONA_DIR, '/userdisk/Favorite/deepseek-pen/persona', '人设目录在应用目录/persona')
-  ok(sample.data.creator_notes.indexOf('/userdisk/Favorite/deepseek-pen/import/') >= 0, '示例里的导入路径与常量一致')
 
   // 垃圾输入不能抛
   ok(!parseSettingsArchive('not json').ok, '坏 JSON 报错')
   ok(!parseSettingsArchive(JSON.stringify({ a: 1 })).ok, '不认识的 JSON 报错')
   ok(!parseRecordsArchive(JSON.stringify(sd)).ok, '把设置档当记录档导入会报错')
 }
-
-profileSuite()
-personaSuite()
-memorySuite()
-archiveSuite()
-sectionsSuite()
-
-msgSuite()
-
-searchSuite()
 
 // ---------- 高德地图 ----------
 function amapSuite() {

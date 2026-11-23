@@ -34,7 +34,7 @@ export const DEFAULT_SETTINGS = {
   // 自己身上才生效，写在 richtext 上无效 —— 真机实验确认）。默认关，保持原深色皮肤
   whiteOnBlack: false,
   // 上下文压缩与记忆：超出历史窗口的对话折成"摘要记忆"继续带上，默认开。
-  // 每个模式/人设各有一份自己的记忆，互不影响
+  // 记忆设置（条数 / 开关）
   memory: normalizeMemory(MEMORY_DEFAULT),
   params: defaultParams(),
   updatedAt: 0
@@ -56,6 +56,30 @@ export function normalizeBaseUrl(url) {
   s = s.replace(/\/chat\/completions$/i, '')
   if (/^https:\/\/api\.deepseek\.com$/i.test(s)) s += '/v1'
   return s
+}
+
+// 老版本（0.2.49 及以前）的 settings.json 是 v2「双槽」结构：
+//   { version: 2, mode: 'chat'|'role', chat: {...}, role: { activeId, personas: [...] } }
+// 扮演模式已经整体移除，现在只存一份设置。读文件时统一在这里拆槽：
+//   · 正常取 chat 槽（聊天模式一直用的就是这一份）；
+//   · 但用户可能当时正停在扮演模式，而 chat 槽里 Key 是空的 —— 那就取当时
+//     那个人设的设置。否则升级完他看到"还没填 Key"，会以为设置全丢了。
+export function unwrapDoc(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {}
+  // 没有 chat 槽 = v1 扁平结构（或者已经是新结构），原样返回
+  if (!src.chat || typeof src.chat !== 'object') return src
+  const chat = src.chat
+  if (chat.apiKey) return chat
+  const role = src.role
+  if (!role || !Array.isArray(role.personas) || !role.personas.length) return chat
+  let pick = null
+  for (let i = 0; i < role.personas.length; i++) {
+    const p = role.personas[i]
+    if (p && p.id === role.activeId) pick = p
+  }
+  if (!pick) pick = role.personas[0]
+  if (pick && pick.settings && pick.settings.apiKey) return pick.settings
+  return chat
 }
 
 export function normalizeSettings(raw) {

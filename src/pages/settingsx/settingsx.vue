@@ -33,7 +33,6 @@
                     <div class="sy-btn2" @click="scan"><text class="sy-btn2txt">{{ scanning ? '…' : '扫描模型' }}</text></div>
                     <text :class="connStatusClass">{{ connStatus || '点左侧按钮验证 Key 是否可用' }}</text>
                 </div>
-                <text v-if="isRole" class="sy-note">扮演模式的 Key / 地址是这一份人设专用的，与聊天模式互不影响</text>
             </div>
 
             <!-- ============ 账户 ============ -->
@@ -127,13 +126,13 @@
 
             <!-- ============ 提示词 ============ -->
             <div v-if="has('prompt')" class="sy-group">
-                <text class="sy-gtitle">{{ isRole ? '人设补充要求' : '系统提示词' }}</text>
+                <text class="sy-gtitle">系统提示词</text>
                 <div class="sy-row" @click="editSystem">
-                    <text class="sy-label">{{ isRole ? '补充' : 'System' }}</text>
+                    <text class="sy-label">System</text>
                     <div class="sy-ctl">
                         <text :class="sysClass">{{ sysText }}</text>
                     </div>
-                    <text class="sy-doc">{{ isRole ? '会接在人设卡后面一起作为 system 发送；留空则只用角色卡' : '作为 system 消息置顶发送；留空则不发送' }}</text>
+                    <text class="sy-doc">作为 system 消息置顶发送；留空则不发送</text>
                 </div>
                 <div class="sy-row">
                     <text class="sy-label">历史轮数</text>
@@ -190,72 +189,6 @@
                 <text v-if="memMsg" class="sy-note2">{{ memMsg }}</text>
             </div>
 
-            <!-- ============ 人设 ============ -->
-            <div v-if="has('persona')" class="sy-group">
-                <text class="sy-gtitle">当前人设 · {{ personaName }}</text>
-                <!-- 切人设的入口只放这里。主界面原来有个芯片能一键换整套档案，
-                     陪伴模式下这是低频动作，误触代价却很大（设置、记录、余额、记忆全换） -->
-                <div class="sy-row sy-row-auto">
-                    <text class="sy-label">切换人设</text>
-                    <div class="sy-chips">
-                        <div v-for="p in personaOptions" :key="p.id" :class="personaChipClass(p.id)" @click="pickPersona(p.id)">
-                            <text :class="personaChipTxtClass(p.id)">{{ p.name }}</text>
-                        </div>
-                    </div>
-                </div>
-                <text v-if="personaOptions.length > 1" class="sy-doc-line">点谁就切到谁：设置、记录、余额、记忆整套换，首页的对话也跟着换</text>
-                <text v-else class="sy-doc-line">现在只有这一份人设；新建或导入之后可以在这里切换</text>
-                <text v-if="switchMsg" class="sy-note2">{{ switchMsg }}</text>
-                <div class="sy-row" @click="editPersonaName">
-                    <text class="sy-label">名字</text>
-                    <div class="sy-ctl"><text class="sy-text">{{ personaName }}</text></div>
-                    <text class="sy-doc">点一下改名；切换人设后用哪个名字显示</text>
-                </div>
-                <div v-for="(r, ri) in cardRows" :key="ri" class="sy-row" @click="editCardField(r.key)">
-                    <text class="sy-label">{{ r.label }}</text>
-                    <text :class="cardValue(r.key) ? 'sy-value' : 'sy-ph'">{{ cardText(r.key) }}</text>
-                    <text class="sy-hint">点击编辑</text>
-                </div>
-                <text v-if="personaCustomText" class="sy-doc-line">自定义字段（已并入提示词，不在上面逐项编辑）：{{ personaCustomText }}</text>
-                <div class="sy-row">
-                    <text class="sy-label">操作</text>
-                    <div class="sy-btn2" @click="openImportPicker"><text class="sy-btn2txt">导入人设文件</text></div>
-                    <div class="sy-btn2" @click="newPersona"><text class="sy-btn2txt">新建人设</text></div>
-                    <div class="sy-btn2" @click="askRemovePersona"><text class="sy-btn2txt sy-btn2bad">删除</text></div>
-                    <text class="sy-doc">{{ personaDoc }}</text>
-                </div>
-                <div class="sy-row">
-                    <text class="sy-label">文件</text>
-                    <div class="sy-btn2" @click="doExportPersona"><text class="sy-btn2txt">导出人设</text></div>
-                    <div class="sy-btn2" @click="doExportSample"><text class="sy-btn2txt">导出示例</text></div>
-                    <text :class="personaFileMsg ? 'sy-doc-off' : 'sy-doc'">{{ personaFileMsg || personaFileDoc }}</text>
-                </div>
-                <div class="sy-row">
-                    <text class="sy-label">与谁一致</text>
-                    <div class="sy-btn2" @click="askClone('chat')"><text class="sy-btn2txt">复制聊天模式</text></div>
-                    <text class="sy-doc">把聊天模式的 Key / 模型 / 参数整包复制过来（是复制，之后各改各的）</text>
-                </div>
-                <!-- 复制来源要能自己选：只给一个「复制其它人设」时，永远只会复制到列表里第一个人，
-                     而且复制成功也没有任何提示，看起来就像没反应 -->
-                <div class="sy-row sy-row-auto">
-                    <text class="sy-label">复制自人设</text>
-                    <div class="sy-chips">
-                        <div v-for="p in otherPersonas" :key="p.id" class="sy-btn2 sy-chip" @click="askCloneFrom(p)">
-                            <text class="sy-btn2txt">{{ p.name }}</text>
-                        </div>
-                        <text v-if="!otherPersonas.length" class="sy-doc">只有这一份人设，没有可复制的对象</text>
-                    </div>
-                </div>
-                <text v-if="otherPersonas.length" class="sy-doc-line">点谁的名字，就把谁的 Key / 模型 / 参数整包复制过来（覆盖当前人设，之后再各改各的）</text>
-                <text v-if="cloneMsg" class="sy-note2">{{ cloneMsg }}</text>
-                <div class="sy-preview"><text class="sy-previewtext">{{ personaPromptPreview }}</text></div>
-                <div class="sy-pathbox">
-                    <text class="sy-pathtitle">导入 / 导出路径</text>
-                    <text class="sy-pathtext">导入：把 .json 角色卡或 .txt 提示词放进 {{ importPath }}，再点上面「导入人设文件」</text>
-                    <text class="sy-pathtext">导出：人设和示例都存到 {{ personaPath }}，连电脑打开 Favorite 就能看到</text>
-                </div>
-            </div>
-
             <!-- ============ 地图与天气 ============ -->
             <div v-if="has('tool')" class="sy-group">
                 <text class="sy-gtitle">高德地图</text>
@@ -289,7 +222,7 @@
                 <div class="sy-row">
                     <text class="sy-label">存两个文件</text>
                     <div class="sy-btn2" @click="doExport"><text class="sy-btn2txt">{{ archBusy ? '…' : '导出到 userdisk' }}</text></div>
-                    <text class="sy-doc">settings.json + records.json 放进 {{ exportPath }}/&lt;档案&gt;/</text>
+                    <text class="sy-doc">settings.json + records.json 放进 {{ exportPath }}/{{ exportFolder }}/</text>
                 </div>
                 <text v-if="archMsg" class="sy-note2">{{ archMsg }}</text>
 
@@ -304,20 +237,14 @@
                     <text class="sy-hint">{{ e.hasSettings && e.hasRecords ? '点此导入' : '缺文件' }}</text>
                 </div>
 
-                <text class="sy-gtitle" style="margin-top: 8px;">导入人设文件</text>
+                <text class="sy-gtitle" style="margin-top: 8px;">图片缓存</text>
                 <div class="sy-row">
-                    <text class="sy-label">目录</text>
-                    <text class="sy-value">{{ importPath }}</text>
-                    <div class="sy-btn2" @click="refreshArchives"><text class="sy-btn2txt">{{ archBusy ? '…' : '刷新' }}</text></div>
+                    <text class="sy-label">已下载图片</text>
+                    <div class="sy-ctl"><text class="sy-text">{{ imgCacheText }}</text></div>
+                    <div class="sy-btn2" @click="doClearImages"><text class="sy-btn2txt">{{ imgBusy ? '…' : '清理' }}</text></div>
+                    <text class="sy-doc">只清应用缓存，相册 Pictures 里的图片不受影响</text>
                 </div>
-                <div v-if="!imports.length" class="sy-row">
-                    <text class="sy-label">没有文件</text>
-                    <text class="sy-doc">把 .json 角色卡或 .txt 提示词放进去，再点「刷新」</text>
-                </div>
-                <div v-for="(f, fi) in imports" :key="'i' + fi" class="sy-row" @click="askImportPersonaFile(f)">
-                    <text class="sy-value">{{ f.name }}</text>
-                    <text class="sy-doc">点击导入为新的人设</text>
-                </div>
+                <text v-if="imgMsg" class="sy-note2">{{ imgMsg }}</text>
             </div>
 
             <!-- ============ 诊断 ============ -->
@@ -353,26 +280,6 @@
             </div>
         </scroller>
 
-        <!-- 选择层：先把 import 目录里的文件列出来，让用户自己点哪一个。
-             以前是「扫到什么就自动导入什么」（只有一个文件时直接弹确认），
-             放错文件时用户没有选择权，也看不到目录里到底有什么 -->
-        <div v-if="pickOpen" class="sy-overlay" :style="pageStyle">
-            <div class="sy-pick">
-                <text class="sy-confirmtitle">选择要导入的文件</text>
-                <text class="sy-pickdir">{{ importPath }}</text>
-                <div v-for="(f, pi) in pickShown" :key="'p' + pi" class="sy-pickrow" @click="pickFile(f)">
-                    <text class="sy-pickname">{{ f.name }}</text>
-                    <text class="sy-pickgo">导入</text>
-                </div>
-                <text v-if="!pickFiles.length" class="sy-pickempty">这个目录里还没有文件。把 .json 角色卡或 .txt 提示词拷进来，再点「刷新」</text>
-                <text v-else-if="pickFiles.length > pickShown.length" class="sy-pickempty">还有 {{ pickFiles.length - pickShown.length }} 个没显示，去「数据与备份」页看全部</text>
-                <div class="sy-confirmrow" style="margin-top: 8px;">
-                    <div class="sy-btn-c" @click="closePick"><text class="sy-btnctxt">取消</text></div>
-                    <div class="sy-btn2" @click="reloadPick"><text class="sy-btn2txt">{{ pickBusy ? '…' : '刷新' }}</text></div>
-                </div>
-            </div>
-        </div>
-
         <!-- 确认层：删除 / 导入 / 清空这类会丢数据的操作都要问一次 -->
         <div v-if="ask" class="sy-overlay" :style="pageStyle">
             <div class="sy-confirm">
@@ -389,9 +296,8 @@
 
 <script>
 import {
-    loadSettings, getLastSaveInfo, loadBalance, saveBalance, loadChats, saveChats,
-    loadMemory, saveMemory, clearMemory, selfTestWrite, savePersonaCard, renamePersona,
-    addPersona, removePersona, switchPersona, cloneProfileInto, readOtherProfile, getProfileKey
+    loadSettings, saveSettings, getLastSaveInfo, loadBalance, saveBalance, loadChats, saveChats,
+    loadMemory, saveMemory, clearMemory, selfTestWrite
 } from '../../services/store.js'
 import { openTextEditor } from '../../services/ime.js'
 import { navTo, deviceInfo, log, logTail, appDir, writeBackend } from '../../services/platform.js'
@@ -406,11 +312,10 @@ import { balanceDetailText, balanceLevel, balanceSplitText, updatedAgo } from '.
 import { CAMERA_APPS } from '../../services/media.js'
 import { sectionById, hasGroup } from '../../lib/sections.js'
 import { getSection, publishChats, publishMemory, getUiState } from '../../lib/uistate.js'
-import { MAX_PERSONAS, connectionOnly } from '../../lib/profile.js'
-import { personaSystemPrompt, parsePersonaFile, cardIsEmpty, CARD_ROWS, normalizeCard } from '../../lib/persona.js'
 import { memoryText, memorySummary } from '../../lib/memory.js'
-import { stampText, EXPORT_DIR, IMPORT_DIR, PERSONA_DIR } from '../../lib/archive.js'
-import { exportProfile, listExports, readExport, listImportFiles, readImportFile, ensureArchiveDirs, exportPersonaCard, exportPersonaSample } from '../../services/archive.js'
+import { stampText, EXPORT_DIR, EXPORT_FOLDER } from '../../lib/archive.js'
+import { exportProfile, listExports, readExport, ensureArchiveDirs } from '../../services/archive.js'
+import { imageCacheSize, clearImageCache } from '../../services/imgdl.js'
 import { amapKey, setAmapKey, testAmapKey, weather, setAmapAuto, amapAutoOn } from '../../services/amap.js'
 import { weatherLine } from '../../lib/amap.js'
 import { baseData, baseComputed, baseMethods } from '../settings/core.js'
@@ -456,15 +361,13 @@ export default {
             memMsg: '',
             // 存档
             exports: [],
-            imports: [],
             archBusy: false,
             archMsg: '',
-            personaFileMsg: '',
-            cloneMsg: '',
-            // 切人设的回执（写 archMsg 的话只有数据页能看到，和复制人设同一个坑）
-            switchMsg: '',
-            switchBusy: false,
-            // 地图与天气：Key 不在 settings 里（设备级配置，切人设不丢），单独从 store 读
+            // 图片缓存（清理已下载图片）
+            imgBytes: -1,
+            imgBusy: false,
+            imgMsg: '',
+            // 地图与天气：Key 不在 settings 里（设备级配置），单独从 store 读
             amapKey: '',
             amapMsg: '',
             amapOk: false,
@@ -472,14 +375,8 @@ export default {
             amapAuto: true,
             probeBusy: false,
             probeText: '',
-            // 选择层（导入人设时列出目录里的文件）
-            pickOpen: false,
-            pickFiles: [],
-            pickBusy: false,
             // 确认层
-            ask: null,
-            // 角色卡字段：名字单独用上面那一行（改名会同步卡内名字），这里不再重复
-            cardRows: CARD_ROWS.filter((r) => r.key !== 'name')
+            ask: null
         })
     },
     computed: Object.assign({}, baseComputed, {
@@ -488,14 +385,11 @@ export default {
             if (!f || !f.ok || !f.apply) return {}
             return { height: f.stageH + 'px' }
         },
-        isRole() {
-            return !!(this.settings && this.settings.mode === 'role')
-        },
         topHint() {
             if (this.saveMsg) return this.saveMsg
             if (!this.isAutoSave && this.dirty) return '有改动未保存'
             if (!this.settings) return '读取中…'
-            return this.isRole ? ('扮演 · ' + (this.settings.personaName || '人设')) : '聊天模式'
+            return '设置按类别分开'
         },
         topHintClass() {
             if (this.saveMsg && this.saveMsg.indexOf('失败') >= 0) return 'sy-sub-bad'
@@ -706,54 +600,20 @@ export default {
             const s = this.memStat
             return s.count ? (s.count + ' 条 · ' + s.chars + ' 字') : '空'
         },
-        // ---------- 人设 ----------
-        personaName() {
-            return (this.settings && this.settings.personaName) || '（未选择）'
-        },
-        personaDoc() {
-            const n = ((this.settings && this.settings.personas) || []).length
-            return '共 ' + n + '/' + MAX_PERSONAS + ' 个人设；切换人设时设置和记录一起换'
-        },
-        personaCard() {
-            return (this.settings && this.settings.personaCard) || {}
-        },
-        // 标准字段之外的自定义键（好感度规则 / 扮演规则…）：让用户确认没被丢掉
-        personaCustomText() {
-            const c = this.personaCard
-            const ks = c.customKeys || []
-            return ks.join('、')
-        },
-        // 当前人设以外的人设：复制来源的候选（不含自己）
-        otherPersonas() {
-            const list = (this.settings && this.settings.personas) || []
-            const cur = this.settings && this.settings.personaId
-            return list.filter((p) => p.id !== cur)
-        },
-        // 全部人设：切换用的芯片（otherPersonas 不含自己，不能复用）
-        personaOptions() {
-            return (this.settings && this.settings.personas) || []
-        },
         // 路径提示统一从 archive.js 的常量取，改目录时不会漏改文案
-        importPath() {
-            return IMPORT_DIR + '/'
-        },
-        // 弹层只有这么高，最多摆 4 个；再多就让用户去数据页
-        pickShown() {
-            return (this.pickFiles || []).slice(0, 4)
-        },
         exportPath() {
             return EXPORT_DIR
         },
-        personaPath() {
-            return PERSONA_DIR + '/'
+        exportFolder() {
+            return EXPORT_FOLDER
         },
-        personaFileDoc() {
-            return '存到 ' + PERSONA_DIR + '/'
-        },
-        personaPromptPreview() {
-            if (!this.isRole) return ''
-            const t = personaSystemPrompt(this.personaCard, this.settings.systemPrompt)
-            return t.length > 320 ? t.slice(0, 320) + '…' : t
+        // 图片缓存占用：-1 表示还在统计（du 是异步 shell，不会立刻有值）
+        imgCacheText() {
+            const b = this.imgBytes
+            if (b < 0) return '统计中…'
+            if (!b) return '空'
+            if (b < 1024 * 1024) return Math.round(b / 1024) + ' KB'
+            return (b / 1024 / 1024).toFixed(1) + ' MB'
         }
     }),
     mounted() {
@@ -779,7 +639,7 @@ export default {
         async loadInner() {
             this.exitTarget = 'settings'
             await this.coreLoad()
-            this.sec = sectionById(this.isRole ? 'role' : 'chat', getSection())
+            this.sec = sectionById('chat', getSection())
             this.coreSubscribe()
             this.refreshDiag()
             const dev = deviceInfo()
@@ -804,7 +664,10 @@ export default {
                 this.amapAuto = amapAutoOn()
             }
             if (this.has('memory') || this.has('data')) await this.reloadMemory()
-            if (this.has('data')) await this.refreshArchives()
+            if (this.has('data')) {
+                await this.refreshArchives()
+                await this.measureImgCache()
+            }
         },
 
         // ---------- 记忆 ----------
@@ -1124,193 +987,6 @@ export default {
             this.setParam('cameraAppid', next.appid)
         },
 
-        // ---------- 人设 ----------
-        cardValue(key) {
-            if (key === 'name') return this.personaName
-            return this.personaCard[key] || ''
-        },
-        cardText(key) {
-            const v = this.cardValue(key)
-            if (!v) return '（空，点击编辑）'
-            const s = String(v).replace(/\s+/g, ' ')
-            return s.length > 34 ? s.slice(0, 34) + '…' : s
-        },
-        async editPersonaName() {
-            const text = await openTextEditor(this.personaName === '（未选择）' ? '' : this.personaName, {
-                multiLine: false, confirmText: '确定', maxlength: 24
-            })
-            if (text === null || text === undefined) return
-            if (!renamePersona(this.settings.personaId, String(text))) { this.saveMsg = '改名失败'; return }
-            await this.reloadProfile()
-        },
-        async editCardField(key) {
-            const cur = key === 'name' ? this.personaName : String(this.personaCard[key] || '')
-            const multi = key !== 'name'
-            const text = await openTextEditor(cur, {
-                multiLine: multi, confirmText: multi ? '完成' : '确定',
-                maxlength: key === 'description' ? 1200 : 600
-            })
-            if (text === null || text === undefined) return
-            const card = Object.assign({}, this.personaCard)
-            card[key] = String(text)
-            if (!savePersonaCard(this.settings.personaId, card)) { this.saveMsg = '保存角色卡失败'; return }
-            await this.reloadProfile()
-        },
-        async reloadProfile() {
-            const s = await loadSettings()
-            if (!s) return
-            this.settings = Object.assign({}, s, {
-                params: Object.assign({}, s.params),
-                memory: Object.assign({}, s.memory)
-            })
-            this.savedSig = settingsSignature(s)
-            this.dirty = false
-        },
-        // 新人设只沿用连接（Key / 地址 / 模型清单），其余全默认 —— 见 lib/profile.js 的说明
-        seedSettings() {
-            const src = readOtherProfile('chat')
-            return src ? connectionOnly(src) : {}
-        },
-        newPersona() {
-            const n = (this.settings.personas || []).length
-            if (n >= MAX_PERSONAS) { this.archMsg = '最多 ' + MAX_PERSONAS + ' 个人设'; return }
-            const id = addPersona({ name: '人设 ' + (n + 1), settings: this.seedSettings() })
-            if (!id) { this.archMsg = '新建失败'; return }
-            switchPersona(id)
-            this.load()
-        },
-        askRemovePersona() {
-            const n = (this.settings.personas || []).length
-            if (n <= 1) { this.archMsg = '至少要留一个人设'; return }
-            this.ask = {
-                kind: 'remove',
-                title: '删除人设「' + this.personaName + '」？',
-                text: '它的设置会一起删掉；它自己的对话记录文件会保留在设备上（不会显示出来）。',
-                ok: '删除'
-            }
-        },
-        // ---------- 切人设（唯一的切换入口，主界面不放） ----------
-        personaChipClass(id) {
-            return this.settings && this.settings.personaId === id ? 'sy-opt-on' : 'sy-opt'
-        },
-        personaChipTxtClass(id) {
-            return this.settings && this.settings.personaId === id ? 'sy-opttxt-on' : 'sy-opttxt'
-        },
-        async pickPersona(id) {
-            if (this.switchBusy) return
-            const cur = this.settings ? this.settings.personaId : ''
-            this.switchMsg = ''
-            if (!id || id === cur) return
-            // 首页还在收回答时换档案，这一轮的分片会写进另一个人的对话里
-            if (getUiState().chatBusy) { this.switchMsg = '首页正在收回答，等这条结束再切'; return }
-            this.switchBusy = true
-            try {
-                const flat = switchPersona(id)
-                if (!flat) { this.switchMsg = '切换失败：写入被拒绝'; return }
-                // 重读整套设置（同时广播给首页，那边按 profileTag 变化重载对话）
-                await this.load()
-                this.cloneMsg = ''
-                this.switchMsg = '已切到人设「' + this.personaName + '」'
-                log('persona switch ' + id)
-            } finally {
-                this.switchBusy = false
-            }
-        },
-        askClone(target) {
-            this.ask = {
-                kind: 'clone',
-                target: target,
-                title: '用聊天模式的设置覆盖当前人设？',
-                text: 'Key / 服务地址 / 参数 / 提示词全部复制过来，现有设置会被覆盖（对话记录不受影响）。',
-                ok: '覆盖'
-            }
-        },
-        askCloneFrom(p) {
-            if (!p || !p.id) return
-            this.cloneMsg = ''
-            this.ask = {
-                kind: 'clone',
-                target: 'persona:' + p.id,
-                name: p.name,
-                title: '用「' + p.name + '」的设置覆盖当前人设？',
-                text: 'Key / 服务地址 / 参数 / 提示词全部复制过来，当前人设的设置会被覆盖（对话记录不受影响）。',
-                ok: '覆盖'
-            }
-        },
-        // 导出当前人设：一个 .json 角色卡，能拷走、能再导回来
-        async doExportPersona() {
-            if (this.archBusy) return
-            this.archBusy = true
-            this.personaFileMsg = '正在导出…'
-            try {
-                ensureArchiveDirs()
-                const r = await exportPersonaCard({ name: this.personaName, card: this.personaCard })
-                this.personaFileMsg = r.ok
-                    ? ('已导出 ' + r.path + '（' + r.bytes + ' 字节）')
-                    : ('导出失败：' + r.error)
-            } catch (e) {
-                this.personaFileMsg = '导出失败：' + ((e && e.message) || e)
-            } finally {
-                this.archBusy = false
-            }
-        },
-        // 导出一个带说明的示例角色卡：不知道字段怎么写时照着改
-        async doExportSample() {
-            if (this.archBusy) return
-            this.archBusy = true
-            this.personaFileMsg = '正在导出…'
-            try {
-                ensureArchiveDirs()
-                const r = await exportPersonaSample()
-                this.personaFileMsg = r.ok
-                    ? ('示例已存 ' + r.path)
-                    : ('导出失败：' + r.error)
-            } catch (e) {
-                this.personaFileMsg = '导出失败：' + ((e && e.message) || e)
-            } finally {
-                this.archBusy = false
-            }
-        },
-        // 导入人设：先把目录里的文件列出来让用户选，不替用户决定导哪个
-        async openImportPicker() {
-            await this.loadPickFiles()
-            this.pickOpen = true
-        },
-        async reloadPick() {
-            await this.loadPickFiles()
-        },
-        async loadPickFiles() {
-            if (this.pickBusy) return
-            this.pickBusy = true
-            try {
-                ensureArchiveDirs()
-                this.pickFiles = await listImportFiles()
-                // 顺手同步给「数据与备份」页，切过去就是同一份列表
-                this.imports = this.pickFiles
-            } catch (e) {
-                this.pickFiles = []
-                log('导入目录读取失败 ' + ((e && e.message) || e))
-            } finally {
-                this.pickBusy = false
-            }
-        },
-        closePick() {
-            this.pickOpen = false
-        },
-        pickFile(f) {
-            this.pickOpen = false
-            this.askImportPersonaFile(f)
-        },
-        async askImportPersonaFile(f) {
-            this.ask = {
-                kind: 'personaFile',
-                path: f.path,
-                title: '导入「' + f.name + '」？',
-                text: '会新建一个人设（不改动当前这个）。人设数量有上限，满了要先删。',
-                ok: '导入'
-            }
-        },
-
         // ---------- 数据与备份 ----------
         async refreshArchives() {
             if (this.archBusy) { log('archive 刷新被跳过（正在忙）'); return }
@@ -1318,8 +994,7 @@ export default {
             try {
                 ensureArchiveDirs()
                 this.exports = await listExports()
-                this.imports = await listImportFiles()
-                log('archive 存档 ' + this.exports.length + ' 个 · 可导入文件 ' + this.imports.length + ' 个')
+                log('archive 存档 ' + this.exports.length + ' 个')
             } catch (e) {
                 log('archive 刷新失败 ' + ((e && e.message) || e))
             } finally {
@@ -1334,13 +1009,7 @@ export default {
                 const convs = await loadChats()
                 const notes = await loadMemory()
                 const r = await exportProfile({
-                    profileKey: getProfileKey(),
-                    name: this.isRole ? this.personaName : '聊天模式',
-                    mode: this.isRole ? 'role' : 'chat',
-                    personaId: this.settings.personaId,
-                    card: this.personaCard,
                     settings: this.settings,
-                    personaPrompt: this.isRole ? personaSystemPrompt(this.personaCard, this.settings.systemPrompt) : '',
                     convs: convs,
                     notes: notes
                 })
@@ -1367,9 +1036,6 @@ export default {
                 ok: '覆盖导入'
             }
         },
-        askImportPersonaFileRow(f) {
-            this.askImportPersonaFile(f)
-        },
         // ---------- 确认层 ----------
         cancelAsk() {
             this.ask = null
@@ -1384,37 +1050,8 @@ export default {
                 this.memMsg = '记忆已清空'
                 return
             }
-            if (a.kind === 'remove') {
-                if (!removePersona(this.settings.personaId)) { this.archMsg = '删除失败'; return }
-                await this.load()
-                return
-            }
-            if (a.kind === 'clone') {
-                // 回执统一走 cloneMsg：archMsg 只显示在「数据与备份」那一页，
-                // 人设页原地复制完看不到任何变化，就成了「点了没反应」
-                this.cloneMsg = ''
-                if (a.target === 'chat') {
-                    const src = readOtherProfile('chat')
-                    if (!src) { this.cloneMsg = '复制失败：读不到聊天模式的设置'; return }
-                    if (!cloneProfileInto(src)) { this.cloneMsg = '复制失败：写入被拒绝'; return }
-                    await this.load()
-                    this.cloneMsg = '已用「聊天模式」的设置覆盖当前人设'
-                } else {
-                    const id = String(a.target || '').replace(/^persona:/, '')
-                    const src = readOtherProfile('role', id)
-                    if (!src) { this.cloneMsg = '复制失败：读不到那个人设'; return }
-                    if (!cloneProfileInto(src)) { this.cloneMsg = '复制失败：写入被拒绝'; return }
-                    await this.load()
-                    this.cloneMsg = '已把「' + (a.name || '那个人设') + '」的 Key / 模型 / 参数复制过来'
-                }
-                return
-            }
             if (a.kind === 'archive') {
                 await this.doImportArchive(a.folder)
-                return
-            }
-            if (a.kind === 'personaFile') {
-                await this.doImportPersonaFile(a.path)
             }
         },
 
@@ -1424,8 +1061,8 @@ export default {
                 const r = await readExport(folder)
                 if (!r.ok) { this.archMsg = '导入失败：' + r.error; return }
                 if (r.settings) {
-                    const s = cloneProfileInto(r.settings)
-                    if (!s) { this.archMsg = '设置写入失败'; return }
+                    const saved = saveSettings(r.settings)
+                    if (!saved) { this.archMsg = '设置写入失败'; return }
                 }
                 if (r.convs) {
                     saveChats(r.convs)
@@ -1448,34 +1085,29 @@ export default {
             }
         },
 
-        async doImportPersonaFile(path) {
-            this.archBusy = true
+        // ---------- 图片缓存 ----------
+        // 统计缓存的真实占用（du -sk 写文件再读）。进数据页时调一次。
+        async measureImgCache() {
             try {
-                const text = await readImportFile(path)
-                if (!text) { this.importNote('读不到这个文件'); return }
-                const parsed = parsePersonaFile(text, path)
-                if (!parsed.ok) { this.importNote('解析失败：' + parsed.error); return }
-                const n = (this.settings.personas || []).length
-                if (n >= MAX_PERSONAS) { this.importNote('人设已满 ' + MAX_PERSONAS + ' 个，先删一个'); return }
-                const id = addPersona({ name: parsed.name, card: parsed.card, settings: this.seedSettings() })
-                if (!id) { this.importNote('新建人设失败'); return }
-                switchPersona(id)
-                await this.load()
-                // 自定义字段（好感度规则等）有没有被吃进来，回执里直接说清楚
-                const cks = (parsed.card && parsed.card.customKeys) || []
-                this.importNote('已导入人设「' + parsed.name + '」，并切了过去'
-                    + (cks.length ? '；自定义字段：' + cks.join('、') : ''))
+                this.imgBytes = await imageCacheSize()
             } catch (e) {
-                this.importNote('导入失败：' + ((e && e.message) || e))
-            } finally {
-                this.archBusy = false
+                this.imgBytes = -1
             }
         },
-        // 导入回执要同时写两处：人设页的「文件」行和数据页的提示区，
-        // 只写 archMsg 的话在人设页点完导入什么都看不到（和复制人设那次同一个坑）
-        importNote(msg) {
-            this.personaFileMsg = msg
-            this.archMsg = msg
+        async doClearImages() {
+            if (this.imgBusy) return
+            this.imgBusy = true
+            this.imgMsg = ''
+            try {
+                const r = await clearImageCache()
+                const mb = r.bytes > 0 ? (r.bytes / 1024 / 1024).toFixed(1) + ' MB' : '缓存'
+                this.imgMsg = '已清理 ' + mb + '，下次打开对话会重新下载'
+                this.imgBytes = 0
+            } catch (e) {
+                this.imgMsg = '清理失败：' + ((e && e.message) || e)
+            } finally {
+                this.imgBusy = false
+            }
         },
 
         f2(at) {
@@ -1881,7 +1513,7 @@ export default {
     color: #9fe1cb;
 }
 
-/* 导入 / 导出路径提示：放在人设页最下面，一眼能看到文件该往哪放 */
+/* 导入 / 导出路径提示 */
 .sy-pathbox {
     flex-direction: column;
     background-color: #1c1c22;

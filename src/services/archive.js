@@ -13,9 +13,8 @@ import {
   joinPath, logLine, waitForFile
 } from './platform.js'
 import {
-  ROOT_DIR, EXPORT_DIR, IMPORT_DIR, PERSONA_DIR, profileFolder, toJson,
-  buildSettingsDoc, buildRecordsDoc, parseSettingsArchive, parseRecordsArchive,
-  buildPersonaCardDoc, buildPersonaSampleDoc, personaFileName
+  ROOT_DIR, EXPORT_DIR, IMPORT_DIR, EXPORT_FOLDER, toJson,
+  buildSettingsDoc, buildRecordsDoc, parseSettingsArchive, parseRecordsArchive
 } from '../lib/archive.js'
 
 function tmpFile(tag) {
@@ -78,20 +77,15 @@ export async function writeOutside(path, text) {
   return { ok: true, error: '' }
 }
 
-// 导出当前档案：settings.json + records.json 两个文件放同一个文件夹
+// 导出当前设置与记录：settings.json + records.json 两个文件放同一个文件夹
 export async function exportProfile(input) {
   const o = input || {}
-  const folder = EXPORT_DIR + '/' + profileFolder(o.profileKey, o.name)
+  const folder = EXPORT_DIR + '/' + EXPORT_FOLDER
   shellMkdir(folder)
   const at = Date.now()
-  const sDoc = buildSettingsDoc({
-    at: at, mode: o.mode, personaId: o.personaId, personaName: o.name,
-    card: o.card, settings: o.settings
-  })
+  const sDoc = buildSettingsDoc({ at: at, settings: o.settings })
   const rDoc = buildRecordsDoc({
-    at: at, mode: o.mode, personaId: o.personaId, personaName: o.name,
-    card: o.card, settings: o.settings, personaPrompt: o.personaPrompt,
-    convs: o.convs, notes: o.notes
+    at: at, settings: o.settings, convs: o.convs, notes: o.notes
   })
   const sText = toJson(sDoc)
   const rText = toJson(rDoc)
@@ -109,7 +103,7 @@ export async function exportProfile(input) {
   }
 }
 
-// 列出可导入的存档目录：export/<档案>/{settings.json?,records.json?}
+// 列出可导入的存档目录：export/<目录>/{settings.json?,records.json?}
 export async function listExports() {
   const items = await listDir(EXPORT_DIR)
   if (!items) return []
@@ -119,10 +113,13 @@ export async function listExports() {
     const folder = EXPORT_DIR + '/' + items[i].name
     const st = await readText(folder + '/settings.json', 1)
     const rec = await readText(folder + '/records.json', 1)
-    const info = { name: items[i].name, folder: folder, hasSettings: !!st, hasRecords: !!rec, at: 0, sessions: 0, messages: 0 }
+    // 目录名固定是 chat；老版本扮演模式导出的是「人设名_<id>」，
+    // 那些目录照样能导入（记录里带的是普通消息），只是显示目录名
+    const label = items[i].name === EXPORT_FOLDER ? '聊天存档' : items[i].name
+    const info = { name: label, folder: folder, hasSettings: !!st, hasRecords: !!rec, at: 0, sessions: 0, messages: 0 }
     if (st) {
       const p = parseSettingsArchive(st)
-      if (p.ok) { info.at = p.at || info.at; if (p.name) info.name = p.name }
+      if (p.ok) info.at = p.at || info.at
     }
     if (rec) {
       const p = parseRecordsArchive(rec)
@@ -130,7 +127,6 @@ export async function listExports() {
         info.at = Math.max(info.at, p.at || 0)
         info.sessions = p.convs.length
         for (let k = 0; k < p.convs.length; k++) info.messages += p.convs[k].messages.length
-        if (p.name && !info.name) info.name = p.name
       }
     }
     out.push(info)
@@ -148,30 +144,10 @@ export async function readExport(folder) {
   return {
     ok: !!(s && s.ok) || !!(r && r.ok),
     settings: s && s.ok ? s.settings : null,
-    name: (s && s.ok && s.name) || (r && r.ok && r.name) || '',
-    card: (r && r.ok && r.card) || (s && s.ok && s.card) || null,
     convs: r && r.ok ? r.convs : null,
     notes: r && r.ok ? r.notes : null,
     error: (s && !s.ok ? '设置：' + s.error : '') + (r && !r.ok ? ' 记录：' + r.error : '')
   }
-}
-
-// 用户丢进 import/ 的人设文件
-export async function listImportFiles() {
-  const items = await listDir(IMPORT_DIR)
-  if (!items) return []
-  const out = []
-  for (let i = 0; i < items.length; i++) {
-    const n = items[i].name
-    if (items[i].dir) continue
-    if (!/\.(json|txt|md|markdown)$/i.test(n)) continue
-    out.push({ name: n, path: IMPORT_DIR + '/' + n })
-  }
-  return out
-}
-
-export async function readImportFile(path) {
-  return await readText(path, 2)
 }
 
 // 第一次打开时把目录建出来：用户点「导出」才发现目录不存在就太晚了，
@@ -180,26 +156,4 @@ export function ensureArchiveDirs() {
   shellMkdir(ROOT_DIR)
   shellMkdir(EXPORT_DIR)
   shellMkdir(IMPORT_DIR)
-  shellMkdir(PERSONA_DIR)
-}
-
-// 把某个人设的角色卡导出成一个 .json（社区通用的 chara_card_v2）
-export async function exportPersonaCard(input) {
-  const o = input || {}
-  const path = PERSONA_DIR + '/' + personaFileName(o.name)
-  const text = toJson(buildPersonaCardDoc(o.card, { at: Date.now() }))
-  const r = await writeOutside(path, text)
-  logLine(r.ok ? 'I' : 'E', 'persona export ' + (r.ok ? 'ok' : 'fail') + ' ' + path
-    + ' ' + text.length + 'B' + (r.ok ? '' : ' :: ' + r.error))
-  return { ok: r.ok, path: path, bytes: text.length, error: r.error }
-}
-
-// 写一份示例角色卡（字段里带"该写什么"的说明），用户照着改就能用
-export async function exportPersonaSample() {
-  const path = PERSONA_DIR + '/sample_card.json'
-  const text = toJson(buildPersonaSampleDoc(Date.now()))
-  const r = await writeOutside(path, text)
-  logLine(r.ok ? 'I' : 'E', 'persona sample ' + (r.ok ? 'ok' : 'fail') + ' ' + path
-    + ' ' + text.length + 'B' + (r.ok ? '' : ' :: ' + r.error))
-  return { ok: r.ok, path: path, bytes: text.length, error: r.error }
 }

@@ -4,19 +4,14 @@
         <!-- 顶栏：标题 + 参数状态 + 入口。高度固定，滚动区拿剩下的高度 -->
         <div class="ix-top" :style="whiteOnBlack ? { backgroundColor: '#000000' } : {}">
             <text class="ix-title" @click="openDrawer">{{ title }}</text>
-            <!-- 人设切换**只在设置页**给（人设与角色 → 切换人设）。
-                 主界面不摆这个入口：陪伴模式下换人设是低频动作，顶栏留给
-                 模型 / 余额 / 思考 / 联网这些真正随手要动的开关。 -->
             <div class="ix-chip" @click="openSettings"><text class="ix-chiptxt">{{ modelShort }}</text></div>
             <!-- 余额 + 当前计费时段：点一下立刻查一次余额（后台每 5 分钟自动刷）。
                  可在设置页「账户 → 主页显示」关掉，关掉后连轮询一起停 -->
             <div v-if="showBal" :class="balChipClass" @click="refreshBalance(true)"><text :class="balTxtClass">{{ balLabel }}</text></div>
             <div :class="thinkChipClass" @click="toggleThink"><text :class="thinkTxtClass">{{ thinkLabel }}</text></div>
             <div :class="searchChipClass" @click="toggleSearch"><text :class="searchTxtClass">{{ searchLabel }}</text></div>
-            <!-- 会话切换只在聊天模式给：扮演模式下聊天记录跟着人设走，一条线到底，
-                 再摆「新对话 / 历史」不仅多余，还容易在换档案后误开一条空白对话 -->
-            <div v-if="!isRole" class="ix-chip" @click="newChat"><text class="ix-chiptxt">新对话</text></div>
-            <div v-if="!isRole" class="ix-chip" @click="openDrawer"><text class="ix-chiptxt">历史</text></div>
+            <div class="ix-chip" @click="newChat"><text class="ix-chiptxt">新对话</text></div>
+            <div class="ix-chip" @click="openDrawer"><text class="ix-chiptxt">历史</text></div>
         </div>
 
         <!-- 消息区：scroller 不能套 v-if（被 v-if 包裹会渲染空白） -->
@@ -263,9 +258,6 @@
             </div>
             <text v-if="imgZoom > 1 && imgView.w" class="ix-ivpos">{{ ivPosText }}</text>
         </div>
-
-        <!-- 人设切换层已经搬到设置页（人设与角色 → 切换人设）：
-             主界面留一个能一键换掉整套档案的入口，误触代价太大 -->
     </div>
 </template>
 
@@ -287,7 +279,6 @@ import { billingPeriod, setTimeSkew, nowMs } from '../../lib/peak.js'
 import { balanceChipText, balanceLevel } from '../../lib/balance.js'
 import { setUiState, subscribeUiState, getUiState } from '../../lib/uistate.js'
 import { normalizeSearchMode, shouldSearch, buildSearchQuery, formatSearchContext, searchSources, injectSearchContext, sourceLine } from '../../lib/search.js'
-import { personaSystemPrompt, greetingOf } from '../../lib/persona.js'
 import { planCompression, foldMessages, memoryText, notesAfter } from '../../lib/memory.js'
 import { parseMapIntent, formatMapContext, mapChipLabel } from '../../lib/mapintent.js'
 import { ensureAmap, runMapIntent, amapAutoOn } from '../../services/amap.js'
@@ -376,7 +367,7 @@ export default {
             showBal: true,
             period: null,
             periodTimer: null,
-            // 压缩记忆（按档案分，切人设就换一段）
+            // 压缩记忆
             memNotes: [],
             // 清空记忆的时间水位：更早的消息不再折进来
             memFloor: 0,
@@ -478,20 +469,7 @@ export default {
         title() {
             const c = this.conv
             if (!c) return 'DeepSeek'
-            // 扮演模式没有「新对话」入口了，空会话再顶着「新对话」三个字，
-            // 看着像还能新建一条 —— 换成「与「人设」对话」，说清这是谁的线
-            if (this.isRole && c.title === '新对话') {
-                return '与「' + this.personaName + '」对话'
-            }
             return c.title
-        },
-        // 扮演模式才有的概念（聊天模式没有人设）
-        isRole() {
-            return !!(this.settings && this.settings.mode === 'role')
-        },
-        personaName() {
-            const n = this.settings && this.settings.personaName
-            return n || '人设'
         },
         modelShort() {
             const id = this.settings ? this.settings.params.model : ''
@@ -583,15 +561,11 @@ export default {
                 // 直接拿来用会出现「改了芯片只写盘、界面不刷新」——本平台对
                 // 跨页面实例的深层改写派发不稳定（实测）。拷一层普通对象后，
                 // this.settings 的引用变化始终由本页自己控制。
-                const prevKey = this.profileTag()
                 this.settings = Object.assign({}, s.settings, {
                     params: Object.assign({}, s.settings.params),
                     memory: Object.assign({}, s.settings.memory)
                 })
                 this.applyShowBalance(this.settings)
-                // 切了模式 / 人设：设置、会话记录、余额、记忆全是另一套，
-                // 不重读的话屏幕上还是上一个人的对话（发出去就串了）
-                if (prevKey !== this.profileTag()) this.switchProfileLocal()
                 return
             }
             // 导入存档：对话记录被整包换掉了，设置没变也必须重读一遍
@@ -684,49 +658,6 @@ export default {
             this.memFloor = ms.floor
         },
 
-        // 当前档案指纹：'chat' 或 'role:<id>'。换人就整页换数据。
-        profileTag() {
-            const s = this.settings
-            if (!s) return ''
-            return (s.mode || 'chat') + ':' + (s.personaId || '')
-        },
-        // 扮演模式下"谁在回答"
-        botName() {
-            const s = this.settings
-            if (s && s.mode === 'role' && s.personaName) return s.personaName
-            return 'DeepSeek'
-        },
-
-        // 切模式 / 切人设之后：会话、记忆、余额全换一套。
-        // 这些数据在磁盘上是按档案分文件的（chats_role_x.json 之类），所以只要重读。
-        async switchProfileLocal() {
-            this.selId = ''
-            this.ask = null
-            this.status = ''
-            // 换档案一律回到对话界面：切到扮演模式后历史抽屉不再有入口，
-            // 若页面还停在抽屉上就退不出来了
-            this.view = 'chat'
-            const ms = await loadMemoryState()
-            this.memNotes = ms.notes
-            this.memFloor = ms.floor
-            this.bal = null
-            this.balErr = ''
-            this.balFetchedAt = 0
-            const cached = await loadBalance()
-            if (cached) {
-                this.bal = cached
-                this.balFetchedAt = cached.at
-                setTimeSkew(cached.skew)
-            }
-            this.convs = []
-            this.convId = ''
-            await this.loadConvState()
-            this.refreshBalance(true)
-            this.flash('已切换到' + (this.settings && this.settings.mode === 'role'
-                ? ('人设「' + this.settings.personaName + '」')
-                : '聊天模式'))
-        },
-
         // 后台更新节假日表（一年才变一次，失败静默）
         async syncHoliday(force) {
             try {
@@ -813,26 +744,6 @@ export default {
             }
         },
 
-        // 扮演模式的开场白：档案里还一条消息都没有时，让角色先开口。
-        // 只补"空对话"，绝不往已有记录里插 —— 换了人设再切回来也不会重复。
-        // 开场白是真实消息（会存盘、能选中、能重建标题），但发请求时由
-        // buildApiMessages 把它改写成 system 说明，避免 assistant 打头被模型拒。
-        seedGreeting() {
-            const s = this.settings
-            if (!s || s.mode !== 'role') return
-            const conv = this.conv
-            if (!conv) return
-            const text = greetingOf(s.personaCard)
-            if (!text) return
-            if (!conv.messages) conv.messages = []
-            if (conv.messages.length) return
-            const m = newMessage('assistant', text)
-            m.greet = true
-            conv.messages.push(m)
-            saveChats(this.convs)
-            log('greet seeded len=' + text.length)
-        },
-
         async loadConvState() {
             this.convs = await loadChats()
             if (!this.convs.length) {
@@ -840,7 +751,6 @@ export default {
                 this.convs = [c]
             }
             this.convId = this.convs[0].id
-            this.seedGreeting()
             await this.refreshPhotos()
             // 上一次的相册快照（落盘，跨页面重建/重启都还在）
             this.photoSeen = await loadPhotoSeen()
@@ -861,7 +771,6 @@ export default {
                 this.settingsRev = getUiState().settingsRev
                 return
             }
-            const prevKey = this.profileTag()
             this.settings = Object.assign({}, s, {
                 params: Object.assign({}, s.params),
                 memory: Object.assign({}, s.memory)
@@ -874,10 +783,6 @@ export default {
             }
             // 刚从 setup 回来：会话状态还没加载过
             if (!this.convs.length) { await this.loadConvState(); return }
-            // 模式 / 人设换过（onShow 这条路径也要跟上，不能只靠广播）
-            if (prevKey && prevKey !== this.profileTag()) await this.switchProfileLocal()
-            // 同一档案从设置页返回：刚填了开场白、而对话还是空的，也补上
-            else this.seedGreeting()
         },
 
         // 回到前台时把"离开期间新增的照片"并入待发送列表。
@@ -1008,9 +913,6 @@ export default {
             return c
         },
         newChat() {
-            // 扮演模式没有「新对话」入口（顶栏芯片已藏），这里再兜一层，
-            // 免得从别处误调到把当前人设的记录切走
-            if (this.isRole) return
             const c = newConversation()
             this.convs = [c].concat(this.convs)
             this.convId = c.id
@@ -1022,9 +924,6 @@ export default {
             saveChats(this.convs)
         },
         openDrawer() {
-            // 扮演模式不提供会话切换：入口芯片已藏掉，标题这一处点击也要一起关，
-            // 否则顶栏左边点一下仍会弹出历史列表
-            if (this.isRole) return
             this.delId = ''
             this.view = 'drawer'
         },
@@ -1047,9 +946,6 @@ export default {
             saveChats(this.convs)
         },
 
-        // ---------- 人设切换 ----------
-        // 入口只在设置页（人设与角色 → 切换人设）。这里保留 switchProfileLocal()：
-        // 设置页切完会广播 settings，本页收到 profileTag 变化就走整套档案重载。
         openSettings() {
             navTo('settings', {})
         },
@@ -1173,8 +1069,8 @@ export default {
             bot.pending = true
             conv.messages.push(bot)
             this.busy = true
-            // 告诉设置页「首页正在收回答」：那边切人设会换掉整套档案，
-            // 这一轮的流式分片还在往旧对话里写
+            // 告诉设置页「首页正在收回答」：那边改设置时要知道这一轮的
+            // 流式分片还在往旧对话里写
             setUiState({ chatBusy: true })
             this.cancelled = false
             this.status = ''
@@ -1182,10 +1078,7 @@ export default {
 
             try {
                 const urlMap = await this.imageUrlMap(userMsg.images).catch(() => ({}))
-                // 系统提示词：扮演模式是"角色卡 + 补充要求"拼出来的，聊天模式就是那一条
-                const sysPrompt = settings.mode === 'role'
-                    ? personaSystemPrompt(settings.personaCard, settings.systemPrompt)
-                    : settings.systemPrompt
+                const sysPrompt = settings.systemPrompt
 
                 // 上下文压缩：窗口外的消息不是"丢掉"，而是先折成摘要记忆，
                 // 再作为一条 system 带上（记忆关掉时退回老行为：直接截断）
@@ -1215,43 +1108,40 @@ export default {
 
                 // ---- 高德地图：本地认意图 → 查 → 注入 ----
                 // 跟联网搜索同一套路子，但有两条硬约束：
-                //   1) 扮演模式一律不查（地图是聊天侧的能力，不该在角色对话里插一句"北京晴13度"）
-                //   2) 命中地图就不再联网搜索——两边都跑首包要等十几秒，屏幕上什么都不动
+                // 命中地图就不再联网搜索——两边都跑首包要等十几秒，屏幕上什么都不动
                 let mapCtx = ''
                 let mapUsed = false
-                if (settings.mode !== 'role') {
-                    try {
-                        if (await ensureAmap()) {
-                            const mi = parseMapIntent(text)
-                            // 设置里关掉「自动识别」后，只有明确说「使用高德地图」才查 ——
-                            // 关键词触发会消耗配额，必须留一个能彻底闭嘴的开关
-                            if (mi.kind !== 'none' && (mi.forced || amapAutoOn())) {
-                                bot.mapping = true
-                                this.status = '正在查高德地图…'
-                                try {
-                                    const mr = await runMapIntent(mi)
-                                    if (mr.ok) {
-                                        mapCtx = formatMapContext(mr.kind, mr.data)
-                                        bot.mapChip = mapChipLabel(mr.kind, mr.data)
-                                        bot.mapDetail = formatMapContext(mr.kind, mr.data, { brief: true })
-                                        mapUsed = !!mapCtx
-                                        log('MAP ' + mi.kind + ' ' + mi.query)
-                                    } else {
-                                        log('MAP ERR ' + mi.kind + ' ' + mr.error)
-                                        this.flash('地图查询没成功：' + mr.error)
-                                    }
-                                } finally {
-                                    bot.mapping = false
-                                    this.status = ''
+                try {
+                    if (await ensureAmap()) {
+                        const mi = parseMapIntent(text)
+                        // 设置里关掉「自动识别」后，只有明确说「使用高德地图」才查 ——
+                        // 关键词触发会消耗配额，必须留一个能彻底闭嘴的开关
+                        if (mi.kind !== 'none' && (mi.forced || amapAutoOn())) {
+                            bot.mapping = true
+                            this.status = '正在查高德地图…'
+                            try {
+                                const mr = await runMapIntent(mi)
+                                if (mr.ok) {
+                                    mapCtx = formatMapContext(mr.kind, mr.data)
+                                    bot.mapChip = mapChipLabel(mr.kind, mr.data)
+                                    bot.mapDetail = formatMapContext(mr.kind, mr.data, { brief: true })
+                                    mapUsed = !!mapCtx
+                                    log('MAP ' + mi.kind + ' ' + mi.query)
+                                } else {
+                                    log('MAP ERR ' + mi.kind + ' ' + mr.error)
+                                    this.flash('地图查询没成功：' + mr.error)
                                 }
+                            } finally {
+                                bot.mapping = false
+                                this.status = ''
                             }
                         }
-                    } catch (e) {
-                        // 地图整条链路任何异常都不能连累对话，降级成"不查"
-                        bot.mapping = false
-                        this.status = ''
-                        log('MAP THROW ' + ((e && e.message) || e))
                     }
+                } catch (e) {
+                    // 地图整条链路任何异常都不能连累对话，降级成"不查"
+                    bot.mapping = false
+                    this.status = ''
+                    log('MAP THROW ' + ((e && e.message) || e))
                 }
 
                 // ---- 联网搜索：先检索，再把资料注入上下文 ----
@@ -1612,9 +1502,7 @@ export default {
         },
         roleLabel(m) {
             if (m.role === 'user') return '我'
-            // 扮演模式下回答者的名字就是人设名，不然聊天记录里两个人全叫 DeepSeek
-            const who = this.botName()
-            return m.pending ? who + ' · 生成中' : who
+            return m.pending ? 'DeepSeek · 生成中' : 'DeepSeek'
         },
         roleClass(m) {
             return m.role === 'user' ? 'ix-roleuser' : 'ix-rolebot'

@@ -48,7 +48,7 @@ export function amapErrorText(infocode, info) {
 
 // Key 形如 32 位十六进制。不做强校验（高德可能改长度），只挡明显没填的
 // 参数直接收 key 字符串（不挂在 settings 上）：地图是「设备能力」，
-// 不属于某个档案 —— 切人设/切模式不该让用户重新填一遍 Key。
+// 属于设备级配置 —— 不该因为换设置而让用户重新填一遍 Key。
 export function amapReady(key) {
   const k = String(key || '').trim()
   return k.length >= 16

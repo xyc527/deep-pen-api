@@ -108,13 +108,14 @@ export function buildApiMessages(messages, opts) {
   const out = []
 
   if (o.systemPrompt) out.push({ role: 'system', content: String(o.systemPrompt) })
-  // 化学结构式渲染约定：作为一条独立 system 追加，不污染用户/人设提示词。
+  // 化学结构式渲染约定：作为一条独立 system 追加，不污染用户提示词。
   if (o.chemHint !== false) out.push({ role: 'system', content: CHEM_RENDER_HINT })
-  // 记忆单独一条 system：混进系统提示词里会被"人设"那份冲淡，
+  // 记忆单独一条 system：混进系统提示词里会被"角色设定"那份冲淡，
   // 而且导出记录时也没法区分哪部分是记住的、哪部分是设定
   if (o.memoryText) out.push({ role: 'system', content: String(o.memoryText) })
 
-  // 历史第一条会不会是 assistant：扮演模式有「开场白」，对话就是角色先开口的。
+  // 历史第一条会不会是 assistant：旧版本扮演模式的开场白就是角色先开口的。
+  // 扮演模式已经移除，但导入进来的旧存档仍可能以 assistant 打头，这里继续兜住。
   // 直接把 assistant 打头发出去，有的模型会 400（要求 user 起头 / 严格交替），
   // 所以把它改写成一条 system 说明 —— 语义还在，格式也合规。
   let first = true

@@ -1,17 +1,13 @@
 // 持久化：设置 + 会话。全部走文件（本机 storage JSAPI 的 Promise 有挂起风险，
 // 不拿它做关键路径）。
 //
-// 设置是按"档案"分的：聊天模式一份，扮演模式下的**每个人设各一份**（完全隔离）。
-// 磁盘上仍是一个 settings.json（v2 结构），但对外只暴露"当前这份"，见 lib/profile.js。
+// 0.2.50 起设置只有一份（扮演模式 / 人设已整体移除）。磁盘上的 settings.json
+// 直接就是扁平设置；老的双槽文件在读取时由 lib/settings.js 的 unwrapDoc 拆开，
+// 读到就顺手改写成新结构。
 
 import { readText, readTextEx, writeText, writeTextEx, ensureAppDir, joinPath, exists, logLine } from './platform.js'
 import { storageGet, storageSet, storageAvailable } from './storage.js'
-import {
-  normalizeDoc, emptyDoc, pickProfile, writeProfile, profileKey,
-  setMode as docSetMode, setActivePersona, addPersona as docAddPersona,
-  removePersona as docRemovePersona, renamePersona as docRenamePersona,
-  setPersonaCard as docSetPersonaCard, cloneProfile
-} from '../lib/profile.js'
+import { normalizeSettings, unwrapDoc } from '../lib/settings.js'
 import { pruneNotes } from '../lib/memory.js'
 import { judgeReadback } from '../lib/savecheck.js'
 import { normalizeBalance } from '../lib/balance.js'
@@ -23,11 +19,6 @@ const F_PHOTO_SEEN = 'photoseen.json'
 const F_BALANCE = 'balance.json'
 const F_HOLIDAY = 'holiday.json'
 const F_AMAP = 'amap.json'
-
-// 档案名直接拼进文件名，只留安全字符（人设 id 已经是 p_xxx，这里再兜一层）
-function fileTag(key) {
-  return String(key || 'chat').replace(/[^A-Za-z0-9_-]/g, '')
-}
 
 function p(name) {
   return joinPath(ensureAppDir(), name)
@@ -61,41 +52,51 @@ async function readDoc(file, name, retries) {
   return null
 }
 
-// 当前这份设置文档。切模式 / 切人设 / 改人设卡都改它，再整体落盘。
-// 放模块级（不是页面级）是有原因的：saveSettings 必须是**同步**的
-// （本机 fs.writeFile 同步实现，await 反而卡事件循环），同步就没法先读文件
-// 再改槽位 —— 那份文件在 loadSettings 时已经读进内存了。
-let _doc = null
+// 当前设置。放模块级（不是页面级）是有原因的：saveSettings 必须是**同步**的
+// （本机 fs.writeFile 同步实现，await 反而卡事件循环）。
+let _settings = null
 
-export function getDoc() {
-  if (!_doc) _doc = emptyDoc()
-  return _doc
+function currentSettings() {
+  if (!_settings) _settings = normalizeSettings({})
+  return _settings
 }
 
-export function getProfileKey() {
-  return profileKey(getDoc())
-}
+// 老的双槽文件（v2）读进来后要改写成新结构，否则每次启动都要再拆一遍槽，
+// 而且磁盘上一直留着一段已经没人读的 role 数据。
+let needRewrite = false
 
 export async function loadSettings() {
   // readDoc 内部：文件存在才读（不存在是确定性答案，不值得反复重试），文件读不到再读 storage
   const raw = await readDoc(p(F_SETTINGS), F_SETTINGS, 3)
-  let doc = null
+  let s = null
   if (raw) {
     try {
-      doc = normalizeDoc(JSON.parse(raw))
+      const parsed = JSON.parse(raw)
+      // 有 chat 槽 = 老的双槽结构，等会儿重写成扁平
+      if (parsed && typeof parsed === 'object' && parsed.chat && typeof parsed.chat === 'object') {
+        needRewrite = true
+      }
+      s = normalizeSettings(unwrapDoc(parsed))
     } catch (e) {
       logLine('W', 'settings.json 解析失败，用默认值')
-      doc = null
+      s = null
     }
   }
-  _doc = doc || emptyDoc()
-  return pickProfile(_doc)
+  _settings = s || normalizeSettings({})
+  if (needRewrite) {
+    needRewrite = false
+    writeDoc(_settings) // 迁移落盘；失败也不要紧，下次保存还会写新结构
+    logLine('I', 'settings.json 已从双槽结构迁移为单份设置')
+  }
+  return _settings
 }
 
-// 落盘整份文档（同步）。saved 是归一化后要写的内容，返回是否成功。
-function writeDoc(doc) {
-  doc.updatedAt = Date.now()
-  const text = JSON.stringify(doc)
+// 落盘设置（同步）。返回是否成功。
+function writeDoc(settings) {
+  const out = normalizeSettings(settings)
+  out.updatedAt = Date.now()
+  _settings = out
+  const text = JSON.stringify(out)
   const path = p(F_SETTINGS)
   let reason = ''
   // 两轮：首次启动时 mkdir / fs 可能还没就绪，补一次基本能过
@@ -104,7 +105,7 @@ function writeDoc(doc) {
     const r = writeTextEx(path, text)
     if (r.ok) {
       if (attempt > 1) logLine('W', 'saveSettings 第 ' + attempt + ' 轮才写成功')
-      lastSave = { ok: true, reason: '', path: path, at: doc.updatedAt, attempt: attempt }
+      lastSave = { ok: true, reason: '', path: path, at: out.updatedAt, attempt: attempt }
       mirror(F_SETTINGS, text)
       // 本机 writeFile 有"不报错也不落盘"的分支（实测把目标换成目录时就是），
       // 所以 ok 不等于写成功，必须回读确认。异步做，不拖慢自动保存。
@@ -117,7 +118,7 @@ function writeDoc(doc) {
   // 文件通道挂了但宿主 storage 还在：数据其实存下来了，别让用户看到"保存失败"
   if (storageAvailable()) {
     mirror(F_SETTINGS, text)
-    lastSave = { ok: true, reason: '仅存储通道', path: path, at: doc.updatedAt, attempt: 2 }
+    lastSave = { ok: true, reason: '仅存储通道', path: path, at: out.updatedAt, attempt: 2 }
     logLine('W', 'saveSettings 改走 storage 通道（文件写入失败：' + shortErr(reason) + '）')
     return true
   }
@@ -139,82 +140,8 @@ function shortErr(s) {
 }
 
 export function saveSettings(settings) {
-  const doc = getDoc()
-  writeProfile(doc, settings)
-  if (!writeDoc(doc)) return null
-  return pickProfile(doc)
-}
-
-// ---------- 模式 / 人设 ----------
-// 这三件事都要"立刻落盘"：切过去之后用户看到的是另一套配置，
-// 如果只留在内存里，重启回到旧模式，设置和记录就对不上了。
-
-export function switchMode(mode) {
-  const doc = getDoc()
-  docSetMode(doc, mode)
-  if (!writeDoc(doc)) return null
-  return pickProfile(doc)
-}
-
-export function switchPersona(id) {
-  const doc = getDoc()
-  if (!setActivePersona(doc, id)) return null
-  if (!writeDoc(doc)) return null
-  return pickProfile(doc)
-}
-
-export function addPersona(opts) {
-  const doc = getDoc()
-  const id = docAddPersona(doc, opts || {})
-  if (!id) return ''
-  writeDoc(doc)
-  return id
-}
-
-export function removePersona(id) {
-  const doc = getDoc()
-  if (!docRemovePersona(doc, id)) return false
-  // 删掉的正好是当前人设时，activeId 已被改指到第一个，这里要把模式也交代清楚
-  if (!doc.role.personas.length) doc.mode = 'chat'
-  writeDoc(doc)
-  return true
-}
-
-export function renamePersona(id, name) {
-  const doc = getDoc()
-  if (!docRenamePersona(doc, id, name)) return false
-  writeDoc(doc)
-  return true
-}
-
-export function savePersonaCard(id, card) {
-  const doc = getDoc()
-  if (!docSetPersonaCard(doc, id, card)) return false
-  writeDoc(doc)
-  return true
-}
-
-// 「与 XX 一致」要读**别人**的那份设置。这里不动内存里的当前档案，
-// 只构造一个临时视图给 pickProfile 铺平 —— 切过去再切回来会有两次写盘，
-// 中途断电就变成"切了模式但没切回来"。
-export function readOtherProfile(mode, personaId) {
-  const doc = getDoc()
-  if (mode === 'chat') {
-    return pickProfile({ mode: 'chat', chat: doc.chat, role: doc.role })
-  }
-  let found = null
-  const list = doc.role.personas || []
-  for (let i = 0; i < list.length; i++) if (list[i].id === personaId) found = list[i]
-  if (!found) return null
-  return pickProfile({ mode: 'role', chat: doc.chat, role: { activeId: found.id, personas: list } })
-}
-
-// 「与本模式/某个人设一致」：把源设置整包复制到当前档案
-export function cloneProfileInto(source) {
-  const doc = getDoc()
-  cloneProfile(source, doc.mode, doc)
-  if (!writeDoc(doc)) return null
-  return pickProfile(doc)
+  if (!writeDoc(settings)) return null
+  return _settings
 }
 
 
@@ -274,11 +201,8 @@ export async function loadChats() {
   }
 }
 
-// 会话文件按档案分：聊天模式沿用 chats.json（老数据不用迁移），
-// 每个人设各一个 chats_role_<id>.json —— 切人设就是换一套记录
 function chatFile() {
-  const k = getProfileKey()
-  return k === 'chat' ? F_CHATS : 'chats_' + fileTag(k) + '.json'
+  return F_CHATS
 }
 
 // 会话上限：设备只有 1GB 内存，且整个 JSON 要一次性读写
@@ -321,11 +245,9 @@ export function saveChats(convs) {
 }
 
 // 余额缓存：单独一个文件，不去动 settings.json（那个每次改参数都会重写，
-// 混在一起容易在流式过程中互相覆盖）。也按档案分 —— 每个人设可以是不同的 Key，
-// 余额当然是各查各的。
+// 混在一起容易在流式过程中互相覆盖）。
 function balanceFile() {
-  const k = getProfileKey()
-  return k === 'chat' ? F_BALANCE : 'balance_' + fileTag(k) + '.json'
+  return F_BALANCE
 }
 
 export async function loadBalance() {
@@ -350,9 +272,10 @@ export function saveBalance(balance) {
 }
 
 // ---------- 记忆（上下文压缩的产物）----------
-// 按档案存：切人设就是换一段记忆，不会把两个人的对话混在一起。
+// 文件名保持 memory_chat.json 不变：老版本聊天模式用的就是这个名，
+// 改了等于把用户已经攒下的记忆弄丢。
 export function memoryFile() {
-  return 'memory_' + fileTag(getProfileKey()) + '.json'
+  return 'memory_chat.json'
 }
 
 // floor = 「清空记忆」那一刻的时间戳。比它更早的消息不再折进记忆 ——

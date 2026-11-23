@@ -4,7 +4,7 @@
 // 这里只负责「拿到 Key → 发请求 → 把结果收敛成统一形状」。
 //
 // Key 单独存一个文件（store.js 的 amap.json），不挂 settings：
-// 地图是设备能力，切人设/切模式不该让它失效。
+// 地图是设备能力，不该因为换设置而失效。
 
 import { fetchJsonGet } from './api.js'
 import { loadAmapCfg, saveAmapCfg } from './store.js'
