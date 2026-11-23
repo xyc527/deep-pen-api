@@ -5,7 +5,7 @@
 // 这种嵌套表达一律禁止，行内样式必须拍平成同级 <text>，由父级 flex-wrap 换行。
 // 同理，公式用与 <text> 平级的 <richtext><latex/></richtext>，不能塞进 <text> 里。
 
-import { splitMath, canTypeset, latexToUnicode, splitMathLines, estimateWidth, isBalanced, needsDisplayMath, looksLikeBareMath, stripRowSpacing, tightenMathSpaces, MATH_WIDTH_MAX, INLINE_MATH_MAX } from './latex.js'
+import { splitMath, canTypeset, latexToUnicode, splitMathLines, estimateWidth, isBalanced, needsDisplayMath, looksLikeBareMath, stripRowSpacing, tightenMathSpaces, topLevelBox, MATH_WIDTH_MAX, INLINE_MATH_MAX } from './latex.js'
 
 const EMOJI_MAP = {
   '😀': '[笑]', '😄': '[开心]', '😁': '[呲牙]', '😊': '[微笑]', '🙂': '[微笑]', '😉': '[眨眼]',
@@ -115,6 +115,20 @@ export function inlineRuns(text) {
       }
     }
 
+    // 行内图片 ![alt](url) → 图片 run（先于链接判断，否则 ! 会先落进 buf）
+    if (c === '!' && s.charAt(i + 1) === '[') {
+      const mid = s.indexOf('](', i + 2)
+      if (mid > i + 2) {
+        const close = s.indexOf(')', mid + 2)
+        if (close > mid + 2) {
+          flush()
+          runs.push({ img: true, alt: s.slice(i + 2, mid), src: s.slice(mid + 2, close), bold: false, italic: false, code: false, strike: false })
+          i = close + 1
+          continue
+        }
+      }
+    }
+
     // 链接 [text](url) → 文本 + 灰括号
     if (c === '[') {
       const mid = s.indexOf('](', i + 1)
@@ -147,12 +161,27 @@ export function inlineRuns(text) {
 // 只有长的（> INLINE_MATH_MAX）才退回 Unicode 近似，免得把正文挤走。
 export function planMath(value, display, opts) {
   const options = opts || {}
-  const allow = options.typeset !== false
   // 块级公式里那些 2em 的空洞先收一收：见 tightenMathSpaces 的说明。
   // 行内公式不动 —— 它会挤占正文宽度，本来就该保持原样。
-  const src = display ? tightenMathSpaces(String(value == null ? '' : value)) : String(value == null ? '' : value)
+  const raw = display ? tightenMathSpaces(String(value == null ? '' : value)) : String(value == null ? '' : value)
+  // 整条被方框包住（\boxed{…} 等）：解包后按普通公式规划，页面用 CSS 画边框。
+  // 原生引擎虽然认 \boxed，但框里的 \ce 会变成源码、长 \text 会画出屏幕 ——
+  // 解包后 \ce 走 Unicode、文字能折行，两个毛病一起解决。
+  const box = topLevelBox(raw)
+  const d = planMathInner(box ? box.inner : raw, display, options, box)
+  if (box) d.boxed = true
+  return d
+}
+
+function planMathInner(src, display, options, box) {
+  const allow = options.typeset !== false
   const width = options.maxWidth
   if (!allow) return { style: 'text', value: src, uni: latexToUnicode(src), lines: null }
+  // 方框里的化学式 / 中文 text：原生引擎一定画成源码或撑出屏幕，
+  // 直接走 Unicode（页面上是普通 text，能在框里折行）。
+  if (box && (/\\ce\s*\{/.test(src) || /\\text\{[\s\S]*[\u4e00-\u9fa5]/.test(src))) {
+    return { style: 'text', value: src, uni: latexToUnicode(src), lines: null }
+  }
   if (!display) {
     if (options.inlineNative !== false) {
       const cap = options.inlineMax || INLINE_MATH_MAX
@@ -197,6 +226,7 @@ export function runsWithMath(text, opts) {
       value: val,
       display: !!seg.display,
       typeset: typeset,
+      boxed: !!d.boxed,
       text: typeset ? val : (d.uni || latexToUnicode(val)),
       bold: false, italic: false, code: false, strike: false
     })
@@ -212,6 +242,8 @@ const RE_UL = /^(\s*)([-*+])\s+(.*)$/
 const RE_OL = /^(\s*)(\d+)[.)]\s+(.*)$/
 const RE_QUOTE = /^\s*>\s?(.*)$/
 const RE_HR = /^\s*(-{3,}|\*{3,}|_{3,})\s*$/
+// markdown 图片：![alt](url) —— 独立成行时是图片块，夹在文字里是行内图。
+const RE_IMG = /^!\[([^\]]*)\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)\s*$/
 // 块级公式里的软换行等于空格（LaTeX 语义如此）。
 // 直接把 '\n' 喂给原生引擎不行：宽度估算会把换行当普通字符算，
 // 引擎也可能因为不认识的字符整块排不出来。多行环境（aligned/matrix）的换行
@@ -241,7 +273,14 @@ export function parseBlocks(markdown) {
       i++
       while (i < lines.length && !/^\s*```/.test(lines[i])) { body.push(lines[i]); i++ }
       i++ // 跳过结束围栏
-      blocks.push({ type: 'code', lang: lang, text: body.join('\n') })
+      const text = body.join('\n')
+      // svg / mermaid 是模型爱用来画图的语言，但设备既没有 SVG 渲染器也没 rsvg 转码，
+      // 直接当代码块会让用户面对一片标签源码。标记成 graph 块，渲染时给可读提示。
+      if (/^svg$/i.test(lang) || /^mermaid$/i.test(lang) || (/^\s*<svg[\s>]/.test(text) && !lang)) {
+        blocks.push({ type: 'graph', lang: lang || 'svg', text: text })
+        continue
+      }
+      blocks.push({ type: 'code', lang: lang, text: text })
       continue
     }
 
@@ -291,6 +330,14 @@ export function parseBlocks(markdown) {
     }
 
     if (RE_HR.test(line)) { blocks.push({ type: 'hr' }); i++; continue }
+
+    // 图片：![alt](url) 独立成行 → 图片块
+    const img = line.match(RE_IMG)
+    if (img) {
+      blocks.push({ type: 'image', alt: img[1].trim(), src: img[2] })
+      i++
+      continue
+    }
 
     const q = line.match(RE_QUOTE)
     if (q) {
@@ -467,10 +514,110 @@ export function needsPaperSheet(md) {
   return false
 }
 
+// ---------- 长文本防溢出 ----------
+//
+// 本平台的 <text> 在固定宽容器里**不会按容器折行**（真机截图：一行代码直接画到
+// 屏幕外，右边的字全没了），所以超长行必须在数据层先切成多行，页面再逐行渲染。
+
+// 逐字符宽度（代码 13px / 正文 12px 两种字号下都按略保守算）
+function charW(c, cjk, ascii) {
+  const code = String(c).charCodeAt(0)
+  return code > 0x2e80 ? cjk : ascii
+}
+
+// 代码 / SVG 源码：按显示宽度切成多行，Tab 先展开成 4 空格
+export function wrapCodeLines(text, maxWidth) {
+  const limit = maxWidth || 850
+  const src = String(text == null ? '' : text).replace(/\r\n/g, '\n').replace(/\t/g, '    ')
+  const rows = src.split('\n')
+  const out = []
+  for (let i = 0; i < rows.length; i++) {
+    const line = rows[i]
+    if (!line) { out.push(' '); continue } // 空行也要占一行高度
+    let buf = ''
+    let w = 0
+    for (let k = 0; k < line.length; k++) {
+      const ch = line.charAt(k)
+      const cw = charW(ch, 14, 7.2)
+      if (w + cw > limit && buf) { out.push(buf); buf = ''; w = 0 }
+      buf += ch
+      w += cw
+    }
+    if (buf) out.push(buf)
+  }
+  return out
+}
+
+// 纯文字（Unicode 公式回退）：按显示宽度折行。
+// <text> 不会在容器里自动折行，几十个字符的化学式/长公式会直接画出屏幕，
+// 所以这里先切成多行，页面每行一个 <text>（纵向容器）。
+export function wrapPlainText(text, maxWidth) {
+  const limit = maxWidth || 860
+  const src = String(text == null ? '' : text)
+  const out = []
+  let buf = ''
+  let w = 0
+  for (let i = 0; i < src.length; i++) {
+    const ch = src.charAt(i)
+    if (ch === '\n') { out.push(buf); buf = ''; w = 0; continue }
+    const cw = charW(ch, 15, 8)
+    if (w + cw > limit && buf) { out.push(buf); buf = ''; w = 0 }
+    buf += ch
+    w += cw
+  }
+  if (buf || !out.length) out.push(buf)
+  return out
+}
+
+// 表格单元格：按列宽把每个文字 run 再切成几段。
+// 单元格是纵向排列，每段自然占一行 —— 等价于"按容器宽度折行"。
+function wrapRuns(runs, maxWidth) {
+  const out = []
+  for (let i = 0; i < runs.length; i++) {
+    const r = runs[i]
+    if (r.math || r.img || !r.text) { out.push(r); continue }
+    const s = String(r.text)
+    let buf = ''
+    let w = 0
+    for (let k = 0; k < s.length; k++) {
+      const ch = s.charAt(k)
+      const cw = charW(ch, 12, 6.4)
+      if (w + cw > maxWidth && buf) {
+        out.push(Object.assign({}, r, { text: buf }))
+        buf = ''
+        w = 0
+      }
+      buf += ch
+      w += cw
+    }
+    if (buf) out.push(Object.assign({}, r, { text: buf }))
+  }
+  return out
+}
+
 // 把一个块转成"带 runs 的渲染计划"
 export function planBlock(block, opts) {
   const out = Object.assign({}, block)
-  if (block.type === 'code' || block.type === 'hr') return out
+  if (block.type === 'code') {
+    out.lines = wrapCodeLines(block.text)
+    return out
+  }
+  if (block.type === 'graph') {
+    // SVG / mermaid 源码又长又没意义，只露前 12 行让用户知道模型画了个什么
+    const all = wrapCodeLines(block.text)
+    out.lines = all.slice(0, 12)
+    out.more = Math.max(0, all.length - 12)
+    return out
+  }
+  if (block.type === 'hr' || block.type === 'image') return out
+  if (block.type === 'h' || block.type === 'quote') {
+    // 标题 / 引用：里面的行内 markdown（加粗、代码、行内公式）也要解析。
+    // 之前整段当纯文本，`### （2）\(U_c-\nu\) 图像` 里的 \(...\) 会原样漏在屏上。
+    // 标题文字短，行内公式就地按 inlineMax 额度排，超长再回退 Unicode。
+    const cap = blockInlineCap(block.text, opts)
+    out.runs = runsWithMath(block.text, Object.assign({}, opts, { inlineMax: cap }))
+    return out
+  }
   if (block.type === 'math') {
     // 块级公式：独立成行，右侧留白足够，可以放心用原生排版。
     // 放不下时先试着按顶层运算符断成多行，再不行才退回 Unicode。
@@ -478,7 +625,10 @@ export function planBlock(block, opts) {
     out.style = d.style
     out.lines = d.lines
     out.native = d.style === 'native'
+    out.boxed = !!d.boxed
     out.uni = d.uni || ''
+    // Unicode 回退也要先折行：否则长化学式/长公式会画出屏幕右边
+    out.textLines = d.style === 'text' ? wrapPlainText(out.uni, out.boxed ? 810 : 870) : null
     // 页面渲染用的是 b.text，必须换成 planMath 处理后的源码，
     // 否则 tightenMathSpaces 只作用于宽度估算、屏幕上还是原来的大空洞。
     out.text = d.value
@@ -495,6 +645,12 @@ export function planBlock(block, opts) {
       return r
     })
     out.cols = cols
+    // 单元格内的行内 markdown（加粗、代码、行内公式）同样要解析。
+    // 表格列窄，行内公式只走 Unicode 近似（不塞 34px 的原生字形，会把列撑爆）。
+    const colW = Math.floor((MATH_WIDTH_MAX - 40) / Math.max(1, cols)) - 18
+    out.cellRuns = out.rows.map((r) => r.map((c) =>
+      wrapRuns(runsWithMath(c, Object.assign({}, opts, { inlineNative: false })), colW)
+    ))
     return out
   }
   // 行内公式的宽度额度按"这一行还剩多少地方"给，保证上下文短的公式能留在同一行
@@ -526,7 +682,7 @@ export function mergeShortMath(planned) {
     const b = planned[i]
     const prev = out.length ? out[out.length - 1] : null
     if (
-      b.type === 'math' && b.native && prev && prev.type === 'p' && prev.runs &&
+      b.type === 'math' && b.native && !b.boxed && prev && prev.type === 'p' && prev.runs &&
       !/\\begin\{/.test(b.text) &&
       PROMPT_TAIL.test(prev.text || '') &&
       estimateWidth(b.text) <= SHORT_MATH_MAX &&

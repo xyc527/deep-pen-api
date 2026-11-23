@@ -77,6 +77,22 @@
                     </div>
                     <text class="sy-doc">{{ srcStyleDoc }}</text>
                 </div>
+                <div class="sy-row" @click="toggleShowImages">
+                    <text class="sy-label">回答图片</text>
+                    <div class="sy-ctl">
+                        <div :class="showImgOn ? 'sy-opt-on' : 'sy-opt'"><text :class="showImgOn ? 'sy-opttxt-on' : 'sy-opttxt'">显示</text></div>
+                        <div :class="showImgOn ? 'sy-opt' : 'sy-opt-on'"><text :class="showImgOn ? 'sy-opttxt' : 'sy-opttxt-on'">隐藏</text></div>
+                    </div>
+                    <text class="sy-doc">{{ showImgDoc }}</text>
+                </div>
+                <div class="sy-row" @click="toggleWhiteOnBlack">
+                    <text class="sy-label">白字黑底</text>
+                    <div class="sy-ctl">
+                        <div :class="!wbOn ? 'sy-opt-on' : 'sy-opt'"><text :class="!wbOn ? 'sy-opttxt-on' : 'sy-opttxt'">深色</text></div>
+                        <div :class="wbOn ? 'sy-opt-on' : 'sy-opt'"><text :class="wbOn ? 'sy-opttxt-on' : 'sy-opttxt'">纯黑</text></div>
+                    </div>
+                    <text class="sy-doc">{{ wbDoc }}</text>
+                </div>
             </div>
 
             <!-- ============ 参数（按 GROUP_ORDER 分组） ============ -->
@@ -127,6 +143,14 @@
                         <div class="sy-step" @click="stepHistory(1)"><text class="sy-steptxt">+</text></div>
                     </div>
                     <text class="sy-doc">最多携带最近 N 轮问答原文（越少越省 token）</text>
+                </div>
+                <div class="sy-row" @click="toggleChemImage">
+                    <text class="sy-label">复杂化学式</text>
+                    <div class="sy-ctl">
+                        <div :class="chemImgOn ? 'sy-opt-on' : 'sy-opt'"><text :class="chemImgOn ? 'sy-opttxt-on' : 'sy-opttxt'">图片</text></div>
+                        <div :class="chemImgOn ? 'sy-opt' : 'sy-opt-on'"><text :class="chemImgOn ? 'sy-opttxt' : 'sy-opttxt-on'">文字</text></div>
+                    </div>
+                    <text class="sy-doc">{{ chemImgDoc }}</text>
                 </div>
                 <div class="sy-row">
                     <text class="sy-label">拍照应用</text>
@@ -543,6 +567,30 @@ export default {
                 ? '点这一行切换；完整标题，长标题会折行'
                 : '点这一行切换；标题截成一行，条目不挡正文'
         },
+        showImgOn() {
+            return !this.settings || this.settings.showImages !== false
+        },
+        showImgDoc() {
+            return this.showImgOn
+                ? '点这一行切换；显示回答里的图片（含化学结构式、插图）'
+                : '点这一行切换；不下载不显示图片，只留一行文字占位'
+        },
+        wbOn() {
+            return !!(this.settings && this.settings.whiteOnBlack)
+        },
+        wbDoc() {
+            return this.wbOn
+                ? '点这一行切换；纯黑背景 + 纯白正文，公式也用白字（不再垫浅色卡片）'
+                : '点这一行切换；纯黑背景 + 纯白正文与公式，夜里更省眼'
+        },
+        chemImgOn() {
+            return !this.settings || this.settings.chemImage !== false
+        },
+        chemImgDoc() {
+            return this.chemImgOn
+                ? '点这一行切换；复杂结构式在线渲染成图片显示（需联网）'
+                : '点这一行切换；结构式用线性文字表示（如 CH₃CH₂OH），不上图'
+        },
         periodText() {
             const p = this.period
             if (!p) return '计算中'
@@ -938,6 +986,18 @@ export default {
             const next = this.srcFullOn ? 'single' : 'full'
             this.apply({ sourceStyle: next })
             log('sourceStyle ' + next)
+        },
+        toggleShowImages() {
+            this.apply({ showImages: !this.showImgOn })
+            log('showImages ' + !this.showImgOn)
+        },
+        toggleWhiteOnBlack() {
+            this.apply({ whiteOnBlack: !this.wbOn })
+            log('whiteOnBlack ' + !this.wbOn)
+        },
+        toggleChemImage() {
+            this.apply({ chemImage: !this.chemImgOn })
+            log('chemImage ' + !this.chemImgOn)
         },
         async refreshBalance() {
             if (this.balBusy) return

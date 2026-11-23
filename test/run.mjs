@@ -1,11 +1,11 @@
 // 纯函数回归入口（Node 直跑，不碰设备）
 import { parseSse, readChunk } from '../src/lib/sse.js'
 import { holdIncompleteTail, stripInternalTags } from '../src/lib/text.js'
-import { splitMath, latexToUnicode, canTypeset, isBalanced, splitMathLines, estimateWidth, needsDisplayMath, looksLikeBareMath, tightenMathSpaces } from '../src/lib/latex.js'
-import { inlineRuns, runsWithMath, parseBlocks, renderPlan, promoteInlineBlocks, needsPaperSheet } from '../src/lib/md.js'
+import { splitMath, latexToUnicode, canTypeset, isBalanced, splitMathLines, estimateWidth, needsDisplayMath, looksLikeBareMath, tightenMathSpaces, topLevelBox } from '../src/lib/latex.js'
+import { inlineRuns, runsWithMath, parseBlocks, renderPlan, promoteInlineBlocks, needsPaperSheet, wrapCodeLines } from '../src/lib/md.js'
 import { defaultParams, buildBody, describeBody, scopeOf, clampNumber, parseStop, PARAM_MAP, modelOptions } from '../src/lib/params.js'
 import { normalizeSettings, normalizeBaseUrl, maskKey, isReady, settingsSignature, saveButtonState } from '../src/lib/settings.js'
-import { buildApiMessages, newMessage, titleFrom, ensureTitle, trimMessages, summarizeUsage, planRegenerate, planEdit, findMessageIndex } from '../src/lib/chat.js'
+import { buildApiMessages, newMessage, titleFrom, ensureTitle, trimMessages, summarizeUsage, planRegenerate, planEdit, findMessageIndex, normalizeChemUrl } from '../src/lib/chat.js'
 import { diffNewPhotos, addPhoto, removePhoto, sortByMtimeDesc, isImageName, formatSize } from '../src/lib/photos.js'
 import { billingPeriod, isHoliday, formatRemain, describePeriod, holidayTableYears, setTimeSkew, nowMs, applyHolidayDays, isMakeupWorkday, holidayYearFrom } from '../src/lib/peak.js'
 import { parseHolidayPayload, countHolidayDays, holidaySources } from '../src/lib/holiday.js'
@@ -117,6 +117,18 @@ function eq(a, b, name) {
   ok(latexToUnicode('\\sqrt2').indexOf('√2') === 0, '\\sqrt2 简写')
   eq(latexToUnicode('\\Delta S = n R \\ln\\left(\\frac{V_2}{V_1}\\right)'), 'Δ S = n R ln((V₂)/(V₁))', '\\left( 包裹的分式保留括号层级')
 
+  // 化学式 \ce{…}：数字→下标、^→上标（电荷）、->→箭头、嵌套分组、括号后下标
+  eq(latexToUnicode('\\ce{H2O}'), 'H₂O', '\\ce 数字变下标')
+  eq(latexToUnicode('\\ce{SO4^2-}'), 'SO₄²⁻', '\\ce 电荷上标')
+  eq(latexToUnicode('\\ce{Fe^3+}'), 'Fe³⁺', '\\ce 正电荷')
+  eq(latexToUnicode('\\ce{CO2 + H2O -> H2CO3}'), 'CO₂ + H₂O → H₂CO₃', '\\ce 方程式箭头')
+  eq(latexToUnicode('\\ce{^{235}_{92}U}'), '²³⁵₉₂U', '\\ce 核素上下标分组')
+  eq(latexToUnicode('\\ce{Ca(OH)2}'), 'Ca(OH)₂', '\\ce 括号后下标')
+  eq(latexToUnicode('\\ce{CH3CH2OH}'), 'CH₃CH₂OH', '\\ce 有机线性式')
+  eq(canTypeset('\\ce{H2O}'), false, '\\ce 不走原生排版（固件无 mhchem）')
+  eq(splitMath('生成 \\ce{CO2} 气体').map((x) => x.value).join(''), '生成 CO₂ 气体', '裸写 \\ce 展开成 Unicode')
+
+
   // 回归：断行要认关系符与 \quad，别把整条公式丢给 Unicode
   {
     const src = '\\Delta S = n C_V \\ln\\left(\\frac{T_2}{T_1}\\right) + n R \\ln\\left(\\frac{V_2}{V_1}\\right) \\approx 12.4\\ \\mathrm{J/K}'
@@ -191,6 +203,28 @@ function eq(a, b, name) {
   // 短行要补齐，否则列会错位
   const t2 = renderPlan('| a | b | c |\n| --- | --- |\n| 1 |')
   ok(t2[0].rows[1].length === 3, '短行补齐到列数')
+
+  // 标题 / 表格单元格内的行内 markdown 也要解析（之前整段当纯文本，公式/加粗漏成源码）
+  {
+    const h = renderPlan('### （2）\\(U_c-\\nu\\) 图像')[0]
+    ok(h.runs && h.runs.some((r) => r.math), '标题内行内公式被解析')
+    const tb = renderPlan('| 项 | 值 |\n| --- | --- |\n| **水** | $H_2O$ |')[0]
+    ok(tb.cellRuns && tb.cellRuns[1][0].some((r) => r.bold), '表格单元格加粗解析')
+    ok(tb.cellRuns[1][1].some((r) => r.math), '表格单元格行内公式解析')
+  }
+
+  // 图片 / 图形块识别
+  {
+    const img = parseBlocks('![示意图](https://x.com/a.png)')[0]
+    eq(img.type, 'image', '图片块类型')
+    eq(img.src, 'https://x.com/a.png', '图片 src')
+    const g = parseBlocks('```svg\n<svg></svg>\n```')[0]
+    eq(g.type, 'graph', 'svg 代码块识别为 graph（不渲染成源码）')
+    const m = parseBlocks('```mermaid\ngraph TD\n```')[0]
+    eq(m.type, 'graph', 'mermaid 代码块识别为 graph')
+    const inl = inlineRuns('看图 ![图](https://x.com/b.jpg) 结束')
+    ok(inl.some((r) => r.img && r.src === 'https://x.com/b.jpg'), '行内图片 run')
+  }
 
   // ---- 行间公式的三种写法都必须变成块级公式（否则屏上是原始 LaTeX 源码）----
   const bBracket = parseBlocks('前文\n\n\\[\n\\Delta S=nR\\ln\\frac{V_2}{V_1}>0.\n\\]\n\n后文')
@@ -321,6 +355,15 @@ function eq(a, b, name) {
   eq(normalizeSettings({}).showBalance, true, '余额芯片默认显示')
   eq(normalizeSettings({ showBalance: false }).showBalance, false, '显式关掉余额芯片')
   eq(normalizeSettings({ showBalance: 'false' }).showBalance, true, '字符串 false 不算关（只认布尔）')
+  // 图片显示 / 复杂化学式开关：默认开，显式 false 关
+  eq(normalizeSettings({}).showImages, true, '图片显示默认开')
+  eq(normalizeSettings({ showImages: false }).showImages, false, '显式关掉图片显示')
+  eq(normalizeSettings({}).chemImage, true, '复杂化学式图片默认开')
+  eq(normalizeSettings({ chemImage: false }).chemImage, false, '显式关掉化学式图片')
+  // 白字黑底：默认关，只有显式 true 才开
+  eq(normalizeSettings({}).whiteOnBlack, false, '白字黑底默认关')
+  eq(normalizeSettings({ whiteOnBlack: true }).whiteOnBlack, true, '白字黑底可开')
+  eq(normalizeSettings({ whiteOnBlack: 'true' }).whiteOnBlack, false, '字符串 true 不算开（只认布尔）')
 }
 
 // ---------- 跨页面 UI 状态 ----------
@@ -362,36 +405,59 @@ function eq(a, b, name) {
 
   const withImg = newMessage('user', '看图')
   withImg.images = [{ key: 'k1', path: '/p/1.jpg' }]
-  const api = buildApiMessages([withImg], { imageUrlOf: () => 'data:image/jpeg;base64,AAA' })
+  const api = buildApiMessages([withImg], { imageUrlOf: () => 'data:image/jpeg;base64,AAA', chemHint: false })
   eq(api[0].content.length, 2, '图片消息拼成 text+image_url')
   eq(api[0].content[1].type, 'image_url', 'image_url 段')
 
-  const noUrl = buildApiMessages([withImg], { imageUrlOf: () => null })
+  const noUrl = buildApiMessages([withImg], { imageUrlOf: () => null, chemHint: false })
   eq(noUrl[0].content, '看图', '图读不到时退回纯文本')
 
   // 回归：纯图无文本 + 图解析失败时，旧实现会让 parts 为空 →
   // 整条 user 消息被 continue 丢掉，模型完全看不见这次输入。
   const imgOnly = newMessage('user', '')
   imgOnly.images = [{ key: 'k2', path: '/p/2.jpg' }]
-  const dropped = buildApiMessages([imgOnly], { imageUrlOf: () => null })
+  const dropped = buildApiMessages([imgOnly], { imageUrlOf: () => null, chemHint: false })
   eq(dropped.length, 1, '纯图消息不因解析失败而消失')
   ok(typeof dropped[0].content === 'string' && dropped[0].content.indexOf('读取失败') >= 0, '降级为占位说明')
 
-  const okImg = buildApiMessages([imgOnly], { imageUrlOf: () => 'data:image/png;base64,BBB' })
+  const okImg = buildApiMessages([imgOnly], { imageUrlOf: () => 'data:image/png;base64,BBB', chemHint: false })
   eq(okImg[0].content.length, 1, '纯图消息只有 image_url 段')
   eq(okImg[0].content[0].type, 'image_url', '纯图走 image_url')
 
   // 开场白：扮演模式的对话是角色先开口的。assistant 打头原样发出去，
   // 有的模型会 400（要求 user 起头 / 严格交替），所以改成 system 说明。
   const greet = newMessage('assistant', '你回来啦')
-  const gApi = buildApiMessages([greet, newMessage('user', '嗯')], { systemPrompt: '设定', maxMessages: 10 })
+  const gApi = buildApiMessages([greet, newMessage('user', '嗯')], { systemPrompt: '设定', maxMessages: 10, chemHint: false })
   eq(gApi[0].role, 'system', '第一条仍是系统提示词')
   eq(gApi[1].role, 'system', '开场白改写成 system 说明')
   ok(gApi[1].content.indexOf('你回来啦') >= 0, '说明里保留开场白原文')
   eq(gApi[2].role, 'user', '其后紧跟真实用户消息')
   eq(gApi.length, 3, '不会多出一条 assistant')
-  const gOnly = buildApiMessages([greet], { maxMessages: 10 })
+  const gOnly = buildApiMessages([greet], { maxMessages: 10, chemHint: false })
   ok(gOnly.every((m) => m.role === 'system'), '只有开场白时也不发 assistant 打头')
+
+  // 化学结构式：能力提示词默认作为一条独立 system 追加，且不污染用户/人设提示词
+  {
+    const h = buildApiMessages([newMessage('user', '乙醇的结构式')], { chemHint: true })
+    ok(h.some((m) => m.role === 'system' && m.content.indexOf('stemnotes.app') >= 0), '默认追加化学式渲染约定')
+    const off = buildApiMessages([newMessage('user', 'hi')], { chemHint: false })
+    ok(!off.some((m) => m.role === 'system' && m.content.indexOf('stemnotes.app') >= 0), 'chemHint:false 关闭约定')
+    // 与用户 systemPrompt 共存：两条独立 system，互不拼接
+    const both = buildApiMessages([newMessage('user', 'hi')], { systemPrompt: '我是设定', chemHint: true })
+    ok(both.some((m) => m.role === 'system' && m.content === '我是设定'), '用户提示词原样保留')
+    ok(both.some((m) => m.role === 'system' && m.content.indexOf('stemnotes.app') >= 0), '化学式约定独立成条')
+  }
+
+  // normalizeChemUrl：裸 SMILES 兜底编码，已编码的保持原样
+  {
+    const enc = 'https://embedded.stemnotes.app/render/structure.png?smiles=CN1C%3DNC2&size=500'
+    eq(normalizeChemUrl(enc), enc, '已编码 URL 原样返回')
+    const rawParen = 'https://embedded.stemnotes.app/render/structure.png?smiles=CC(=O)O&size=500'
+    eq(normalizeChemUrl(rawParen), 'https://embedded.stemnotes.app/render/structure.png?smiles=CC%28%3DO%29O&size=500', '裸括号 SMILES 编码')
+    const rawHash = 'https://embedded.stemnotes.app/render/structure.png?smiles=CC#N&size=400'
+    eq(normalizeChemUrl(rawHash), 'https://embedded.stemnotes.app/render/structure.png?smiles=CC%23N&size=400', '裸 # 三键编码')
+    eq(normalizeChemUrl('https://x.com/a.png'), 'https://x.com/a.png', '非结构式 URL 原样返回')
+  }
 
   ok(summarizeUsage({ prompt_tokens: 10, completion_tokens: 5 }).indexOf('入 10') === 0, '用量摘要')
 }
@@ -544,8 +610,37 @@ function eq(a, b, name) {
   ok(gap.indexOf('4pt') < 0, '\\\\[4pt] 不残留', gap)
   // \boxed 保留内容、不输出 boxed
   eq(latexToUnicode('\\boxed{I=e-2}'), 'I=e-2', '\\boxed 只留内容')
+  // 方框里嵌套花括号：单层正则会漏，必须配平扫描
+  eq(latexToUnicode('\\boxed{\\frac{a}{b}}'), 'a/b', '\\boxed 里的分式')
+  eq(latexToUnicode('\\boxed{\\ce{Ca(OH)2}}'), 'Ca(OH)₂', '\\boxed 里的化学式')
+  eq(latexToUnicode('\\boxed{\\text{\\ce{H2O}}}'), 'H₂O', '\\boxed 里的 text+化学式')
+  eq(latexToUnicode('\\text{\\ce{CO2}}'), 'CO₂', '\\text 里嵌套 \\ce 不残留 text')
+  const box = topLevelBox('\\boxed{\\ce{CO2}}')
+  ok(box && box.inner === '\\ce{CO2}', '顶层方框识别')
+  eq(topLevelBox('x+\\boxed{1}'), null, '非顶层方框不拆（交给原生引擎）')
+  const boxed = renderPlan('\\[\\boxed{\\ce{CO2}}\\]')
+  eq(boxed.length, 1, '方框公式生成 math 块')
+  eq(boxed[0].boxed, true, '方框标记传给页面')
+  eq(boxed[0].uni, 'CO₂', '方框里的化学式走 Unicode')
+  // 方框里的长中文必须折行（原生不会换行，会画出屏幕）
+  const longBox = renderPlan('\\[\\boxed{\\text{' + '很长很长的说明'.repeat(30) + '}}\\]')
+  ok(longBox[0].textLines.length > 2, '方框长文字切成多行', longBox[0].textLines.length)
   // \setminus 有对应符号
   ok(latexToUnicode('\\mathbb R\\setminus\\{0\\}').indexOf('setminus') < 0, '\\setminus 映射成符号')
+}
+
+// ---------- 长行防溢出 ----------
+{
+  const code = wrapCodeLines('const a = "' + 'x'.repeat(300) + '"')
+  ok(code.length >= 3, '超长代码行被切开', code.length)
+  ok(code.every((l) => l.length <= 130), '每行都不超宽')
+  const plan = renderPlan('```js\n' + 'y'.repeat(400) + '\n```')
+  eq(plan[0].type, 'code', '代码块类型')
+  ok(plan[0].lines.length >= 3, '代码块逐行渲染', plan[0].lines.length)
+  const tb = renderPlan('| a | b |\n|---|---|\n| ' + '长'.repeat(120) + ' | c |')[0]
+  ok(tb.cellRuns[1][0].length > 2, '表格长单元格切成多段', tb.cellRuns[1][0].length)
+  const g = renderPlan('```svg\n' + '<text>'.repeat(40) + '\n```')[0]
+  ok(g.lines.length <= 12, 'graph 源码最多 12 行', g.lines.length)
 }
 
 // ---------- 块级公式里的 2em 空洞 ----------

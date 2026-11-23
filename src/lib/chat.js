@@ -54,6 +54,50 @@ export function trimMessages(messages, maxMessages) {
   return usable.slice(usable.length - maxMessages)
 }
 
+// 化学结构式的输出约定：设备没有 chemfig/TikZ/SVG 转码能力（真机验过），
+// 复杂有机结构式唯一能上屏的路径是"在线渲染成 PNG 图片再下载显示"。
+// STEM Notes 的 structure.png 端点支持 GET 直接返回 PNG，且无需 key，
+// 设备 curl 实测可达。所以要求模型遇到画不出来的结构式时，用 markdown 图片
+// 输出，且 SMILES 必须 URL 编码（裸 `(` `)` 会被图片语法吃掉、裸 `#` 是
+// fragment 分隔符，都会让结构式显示失败）。
+const CHEM_RENDER_HINT = [
+  '当回答涉及化学结构式（尤其是有机物骨架、环状、稠环等画不出来的结构）时，',
+  '用下面的 markdown 图片形式输出其结构图，不要只给 SMILES 文本：',
+  '![化合物名](https://embedded.stemnotes.app/render/structure.png?smiles=<URL编码后的SMILES>&size=500&credit=0)',
+  '注意：smiles= 后面的 SMILES 必须做 URL 编码（( 变 %28、) 变 %29、= 变 %3D、# 变 %23）。',
+  '示例：乙醇 `![乙醇](https://embedded.stemnotes.app/render/structure.png?smiles=CCO&size=500&credit=0)`；',
+  '咖啡因 `![咖啡因](https://embedded.stemnotes.app/render/structure.png?smiles=CN1C%3DNC2%3DC1C%28%3DO%29N%28C%28%3DO%29N2C%29C&size=500&credit=0)`。',
+  '简单无机物、离子式、可线性表达的式子仍用普通文字（如 H₂SO₄、CH₃CH₂OH），不必上图。'
+].join('')
+
+// STEM Notes 结构式图片 URL 的兜底：模型可能没对 SMILES 做 URL 编码
+// （裸 `(` `)` 会被图片语法截断、裸 `#` 被 curl 当 fragment 丢掉）。
+// 这里把 smiles= 后面那段重新编码；不是结构式 URL 就原样返回。纯函数，可测。
+export function normalizeChemUrl(url) {
+  const u = String(url || '')
+  if (u.indexOf('stemnotes.app') < 0) return u
+  const q = u.indexOf('smiles=')
+  if (q < 0) return u
+  const base = u.slice(0, q + 7) // 保留到 "smiles=" 为止
+  let raw = u.slice(q + 7)
+  const amp = raw.indexOf('&')
+  const tail = amp >= 0 ? raw.slice(amp) : ''
+  if (amp >= 0) raw = raw.slice(0, amp)
+  // 已编码过（含 %）就不动，避免二次编码
+  if (/%[0-9A-Fa-f]{2}/.test(raw)) return u
+  // 只对会破坏 URL 的字符做编码。注意 encodeURIComponent 不编码 ( )（RFC 3986
+  // 保留子分隔符），但裸括号会截断 markdown 图片语法，必须显式编成 %28 / %29。
+  let enc = ''
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]
+    if (/[A-Za-z0-9_\-.]/.test(ch)) enc += ch
+    else if (ch === '(') enc += '%28'
+    else if (ch === ')') enc += '%29'
+    else enc += encodeURIComponent(ch)
+  }
+  return base + enc + tail
+}
+
 // 组装发给 API 的 messages。
 // imageUrlOf(path) 由调用方提供（同步返回 data URL 或 null），保持本函数可测。
 // memoryText：压缩记忆的正文，作为第二条 system 跟在系统提示词后面。
@@ -64,6 +108,8 @@ export function buildApiMessages(messages, opts) {
   const out = []
 
   if (o.systemPrompt) out.push({ role: 'system', content: String(o.systemPrompt) })
+  // 化学结构式渲染约定：作为一条独立 system 追加，不污染用户/人设提示词。
+  if (o.chemHint !== false) out.push({ role: 'system', content: CHEM_RENDER_HINT })
   // 记忆单独一条 system：混进系统提示词里会被"人设"那份冲淡，
   // 而且导出记录时也没法区分哪部分是记住的、哪部分是设定
   if (o.memoryText) out.push({ role: 'system', content: String(o.memoryText) })

@@ -7,9 +7,15 @@
             <text class="lb-hint">上=原生排版　下=Unicode 回退</text>
         </div>
         <div class="lb-grid">
-            <div v-for="(c, ci) in cells" :key="ci" class="lb-cell">
-                <text class="lb-label">{{ c.no }} {{ c.note }}</text>
-                <richtext class="lb-native" :style="c.size ? { fontSize: c.size } : {}"><latex :value="c.src"></latex></richtext>
+            <div v-for="(c, ci) in cells" :key="ci" :class="(isColorPage && !c.light) ? 'lb-cell lb-celldark' : 'lb-cell'">
+                <text :class="isColorPage ? 'lb-labelw' : 'lb-label'">{{ c.no }} {{ c.note }}</text>
+                <!-- 颜色实验：同一道公式用四种写法，看哪种能让原生引擎画白字 -->
+                <latex v-if="c.mode === 'style'" :value="c.src" style="color:#ffffff"></latex>
+                <latex v-else-if="c.mode === 'attr'" :value="c.src" color="#ffffff"></latex>
+                <latex v-else-if="c.mode === 'tattr'" :value="c.src" text-color="#ffffff"></latex>
+                <richtext v-else-if="c.mode === 'parent'" class="lb-native" style="color:#ffffff"><latex :value="c.src"></latex></richtext>
+                <latex v-else-if="c.mode === 'sizecolor'" :value="c.src" style="color:#ffffff;font-size:20px"></latex>
+                <richtext v-else class="lb-native" :style="c.size ? { fontSize: c.size } : {}"><latex :value="c.src"></latex></richtext>
                 <text v-if="c.uni" class="lb-uni">{{ c.uni }}</text>
             </div>
         </div>
@@ -59,19 +65,37 @@ const CORPUS = [
   { src: '\\Theta(n\\log n)', note: '复杂度' },
   { src: 'x_{i}^{2}', note: '上下标' },
   { src: 'S=k_B\\ln\\Omega', note: '玻尔兹曼' },
-  { src: '\\int_{-\\infty}^{\\infty}e^{-x^2}dx=\\sqrt{\\pi}', note: '高斯积分' }
+  { src: '\\int_{-\\infty}^{\\infty}e^{-x^2}dx=\\sqrt{\\pi}', note: '高斯积分' },
+  { src: '\\ce{H2O}', note: 'ce水' },
+  { src: '\\ce{SO4^2-}', note: 'ce硫酸根' },
+  { src: '\\ce{CO2 + H2O -> H2CO3}', note: 'ce方程式' },
+  { src: '\\ce{^{235}_{92}U}', note: 'ce核素' },
+  { src: '\\ce{CH3CH2OH}', note: 'ce乙醇' },
+  { src: '\\ce{Ca(OH)2}', note: 'ce氢氧化钙' }
 ]
 
 // 字号实验：同一个公式放进不同 font-size 的 richtext 里，
 // 看原生 LaTeX 是否跟随容器字号缩放（决定要不要用"缩小字号"解决溢出）。
 const SIZE_TEST = [12, 15, 18, 22, 26, 30]
 
+// 颜色实验（真机）：原生 latex 到底认不认颜色、认哪种写法。
+// 每格黑底，字号固定，只有"写法"这一个变量。
+const COLOR_TEST = [
+    { src: 'E=mc^2+\\frac{a}{b}', note: 'latex style color', mode: 'style' },
+    { src: 'E=mc^2+\\frac{a}{b}', note: 'latex color 属性', mode: 'attr' },
+    { src: 'E=mc^2+\\frac{a}{b}', note: 'latex text-color', mode: 'tattr' },
+    { src: 'E=mc^2+\\frac{a}{b}', note: 'richtext 继承 color', mode: 'parent' },
+    { src: 'E=mc^2+\\frac{a}{b}', note: 'style 颜色+字号', mode: 'sizecolor' },
+    { src: 'E=mc^2+\\frac{a}{b}', note: '白底对照（默认黑字）', mode: 'plain', light: true }
+]
+
 const PER_PAGE = 6
 
 export default {
     name: 'latexlab',
     data() {
-        return { page: 0, auto: true, timer: null }
+        // auto=false：颜色实验页要停住让人看/截图，不能 4 秒自己翻走
+        return { page: 0, auto: false, timer: null }
     },
     computed: {
         pageStyle() {
@@ -80,13 +104,24 @@ export default {
             return { height: f.stageH + 'px' }
         },
         pages() {
-            return Math.ceil(CORPUS.length / PER_PAGE) + 1
+            // 1 页颜色实验 + 语料页 + 1 页字号实验
+            return 1 + Math.ceil(CORPUS.length / PER_PAGE) + 1
+        },
+        isColorPage() {
+            return this.page === 0
         },
         isSizePage() {
-            return this.page >= Math.ceil(CORPUS.length / PER_PAGE)
+            return this.page >= 1 + Math.ceil(CORPUS.length / PER_PAGE)
         },
         cells() {
             const out = []
+            if (this.isColorPage) {
+                for (let i = 0; i < COLOR_TEST.length; i++) {
+                    const c = COLOR_TEST[i]
+                    out.push({ no: i + 1, src: c.src, note: c.note, mode: c.mode, light: !!c.light, uni: '' })
+                }
+                return out
+            }
             if (this.isSizePage) {
                 for (let i = 0; i < SIZE_TEST.length; i++) {
                     out.push({
@@ -99,7 +134,7 @@ export default {
                 }
                 return out
             }
-            const start = this.page * PER_PAGE
+            const start = (this.page - 1) * PER_PAGE
             for (let i = start; i < start + PER_PAGE && i < CORPUS.length; i++) {
                 const c = CORPUS[i]
                 out.push({
@@ -201,6 +236,16 @@ export default {
 .lb-label {
     font-size: 10px;
     color: #7cc4ff;
+}
+
+/* 颜色实验：黑底，白标签，公式用四种写法各画一次 */
+.lb-celldark {
+    background-color: #000000;
+}
+
+.lb-labelw {
+    font-size: 10px;
+    color: #ffffff;
 }
 
 .lb-native {

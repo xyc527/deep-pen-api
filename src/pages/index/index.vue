@@ -1,8 +1,8 @@
 <template>
-    <div class="ix-page" :style="pageStyle">
+    <div class="ix-page" :style="rootStyle">
 
         <!-- 顶栏：标题 + 参数状态 + 入口。高度固定，滚动区拿剩下的高度 -->
-        <div class="ix-top">
+        <div class="ix-top" :style="whiteOnBlack ? { backgroundColor: '#000000' } : {}">
             <text class="ix-title" @click="openDrawer">{{ title }}</text>
             <!-- 人设切换**只在设置页**给（人设与角色 → 切换人设）。
                  主界面不摆这个入口：陪伴模式下换人设是低频动作，顶栏留给
@@ -67,7 +67,7 @@
                 <!-- 图片附件：预览 + 名称 -->
                 <div v-if="m.images && m.images.length" class="ix-thumbs">
                     <div v-for="(im, ii) in m.images" :key="im.key" class="ix-thumb">
-                        <image class="ix-thumbimg" :src="fileSrc(im.path)" :style="{ width: '96px', height: '60px' }"></image>
+                        <image class="ix-thumbimg" :src="fileSrc(im.path)" :style="{ width: '96px', height: '60px' }" @click="openLocalImage(im.path, im.name)"></image>
                         <text class="ix-thumbname">{{ im.name }}</text>
                     </div>
                 </div>
@@ -83,35 +83,69 @@
                     <div v-for="(b, bi) in plan(m)" :key="bi" class="ix-blk">
                         <div v-if="b.type === 'p'" class="ix-p">
                             <template v-for="(r, ri) in b.runs" :key="ri">
-                                <richtext v-if="r.math && r.typeset" class="ix-math"><latex :value="r.value"></latex></richtext>
+                                <richtext v-if="r.math && r.typeset" class="ix-math"><latex :value="r.value" :style="latexStyle(m)"></latex></richtext>
+                                <image v-else-if="r.img && imgSrc(r.src)" class="ix-inlineimg" :src="imgSrc(r.src)" @click="openImage(r.src, r.alt)"></image>
+                                <text v-else-if="r.img" class="ix-imgfail">〔图：{{ r.alt || '加载失败' }}〕</text>
                                 <text v-else :class="runClass(r, m)">{{ r.text }}</text>
                             </template>
                         </div>
                         <div v-else-if="b.type === 'math'" class="ix-mathblock">
-                            <div class="ix-mathcard" :style="mathCardStyle(m)">
+                            <div :class="mathBoxClass(b, m)" :style="mathCardStyle(m)">
                                 <div v-if="b.lines && b.lines.length" class="ix-mathcol">
-                                    <richtext v-for="(ln, li) in b.lines" :key="li" class="ix-math"><latex :value="ln"></latex></richtext>
+                                    <richtext v-for="(ln, li) in b.lines" :key="li" class="ix-math"><latex :value="ln" :style="latexStyle(m)"></latex></richtext>
                                 </div>
-                                <richtext v-else-if="b.native" class="ix-math"><latex :value="b.text"></latex></richtext>
-                                <text v-else class="ix-mathfallback">{{ b.uni }}</text>
+                                <richtext v-else-if="b.native" class="ix-math"><latex :value="b.text" :style="latexStyle(m)"></latex></richtext>
+                                <template v-else>
+                                    <text v-for="(ln, li) in b.textLines" :key="li" :class="cls('ix-mathfallback', m)">{{ ln }}</text>
+                                </template>
                             </div>
                         </div>
-                        <text v-else-if="b.type === 'code'" :class="cls('ix-code', m)">{{ b.text }}</text>
-                        <text v-else-if="b.type === 'h'" :class="headClass(b, m)">{{ b.text }}</text>
-                        <text v-else-if="b.type === 'quote'" :class="cls('ix-quote', m)">{{ b.text }}</text>
+                        <div v-else-if="b.type === 'code'" :class="cls('ix-codebox', m)">
+                            <text v-for="(ln, li) in b.lines" :key="li" :class="cls('ix-codeline', m)">{{ ln }}</text>
+                        </div>
+                        <div v-else-if="b.type === 'graph'" class="ix-graph">
+                            <text class="ix-graphtip">〔{{ graphLabel(b) }}图形无法在本设备显示〕</text>
+                            <text v-for="(ln, li) in b.lines" :key="li" class="ix-graphtext">{{ ln }}</text>
+                            <text v-if="b.more" class="ix-graphtext">〔其余 {{ b.more }} 行已省略〕</text>
+                        </div>
+                        <div v-else-if="b.type === 'h'" :class="headClass(b, m)">
+                            <template v-for="(r, ri) in b.runs" :key="ri">
+                                <richtext v-if="r.math && r.typeset" class="ix-math"><latex :value="r.value" :style="latexStyle(m)"></latex></richtext>
+                                <text v-else :class="headRunClass(r, b, m)">{{ r.text }}</text>
+                            </template>
+                        </div>
+                        <div v-else-if="b.type === 'quote'" :class="cls('ix-quote', m)">
+                            <template v-for="(r, ri) in b.runs" :key="ri">
+                                <richtext v-if="r.math && r.typeset" class="ix-math"><latex :value="r.value" :style="latexStyle(m)"></latex></richtext>
+                                <text v-else :class="runClass(r, m)">{{ r.text }}</text>
+                            </template>
+                        </div>
                         <text v-else-if="b.type === 'hr'" :class="cls('ix-hr', m)">————————</text>
+                        <div v-else-if="b.type === 'image'" class="ix-imgblk">
+                            <text v-if="!showImages" class="ix-imgload">〔图片：{{ b.alt || '已关闭图片显示' }}〕</text>
+                            <image v-else-if="imgSrc(b.src)" class="ix-msgimg" resize="contain" :src="imgSrc(b.src)" @click="openImage(b.src, b.alt)"></image>
+                            <text v-else-if="imgFail(b.src)" class="ix-imgfail">〔图片加载失败：{{ b.alt || b.src }}〕</text>
+                            <text v-else class="ix-imgload">〔图片加载中…〕</text>
+                        </div>
                         <div v-else-if="b.type === 'li'" class="ix-lirow">
                             <text :class="cls('ix-limark', m)">{{ b.marker }}</text>
                             <div class="ix-lirun">
                                 <template v-for="(r, ri) in b.runs" :key="ri">
-                                    <richtext v-if="r.math && r.typeset" class="ix-math"><latex :value="r.value"></latex></richtext>
+                                    <richtext v-if="r.math && r.typeset" class="ix-math"><latex :value="r.value" :style="latexStyle(m)"></latex></richtext>
+                                    <image v-else-if="r.img && imgSrc(r.src)" class="ix-inlineimg" :src="imgSrc(r.src)" @click="openImage(r.src, r.alt)"></image>
+                                    <text v-else-if="r.img" class="ix-imgfail">〔图：{{ r.alt || '加载失败' }}〕</text>
                                     <text v-else :class="runClass(r, m)">{{ r.text }}</text>
                                 </template>
                             </div>
                         </div>
                         <div v-else-if="b.type === 'table'" :class="cls('ix-tbl', m)">
                             <div v-for="(row, ri) in b.rows" :key="ri" :class="tblRowClass(ri, m)">
-                                <text v-for="(cell, ci) in row" :key="ci" :class="tblCellClass(ri, m)">{{ cell }}</text>
+                                <div v-for="(cell, ci) in row" :key="ci" :class="tblCellClass(ri, m)">
+                                    <template v-for="(r, rj) in cellRuns(b, ri, ci)" :key="rj">
+                                        <richtext v-if="r.math && r.typeset" class="ix-math"><latex :value="r.value" :style="latexStyle(m)"></latex></richtext>
+                                        <text v-else :class="runClass(r, m)">{{ r.text }}</text>
+                                    </template>
+                                </div>
                             </div>
                         </div>
                     </div>
@@ -128,7 +162,7 @@
         </scroller>
 
         <!-- 输入条 -->
-        <div class="ix-input">
+        <div class="ix-input" :style="whiteOnBlack ? { backgroundColor: '#000000' } : {}">
             <div :class="imgBtnClass" @click="openPicker"><text :class="imgBtnTxtClass">{{ imgLabel }}</text></div>
             <div class="ix-btn" @click="takePhoto"><text class="ix-btntxt">拍照</text></div>
             <div class="ix-field" @click="editText">
@@ -204,6 +238,32 @@
                 </div>
             </div>
         </div>
+        <!-- 图片查看器：点回答里的图打开，1–8 倍缩放，放大后按方向键平移。
+             必须放在最后：本平台 position:absolute 按兄弟顺序叠，写前面会被下层吃掉触摸。
+
+             为什么不用「把 <image> 放大」实现缩放：真机逐档实测过，<image> 能画出来的
+             尺寸有硬上限 —— 1872×420 正常，2808×630 / 3744×840 整块不画（纯黑、不报错）。
+             resize=contain、stretch、transform: scale 三条路都一样黑。所以放大改成
+             **先裁切再显示**：ffmpeg 从原图裁出当前视野，缩放成固定的 936×210，
+             元素尺寸恒定、永不触上限，8 倍看到的是真实像素而不是插值糊。 -->
+        <div v-if="imgView" class="ix-imgview">
+            <image class="ix-ivimg" resize="contain" :src="imgView.path" :style="{ width: '936px', height: '210px' }"></image>
+            <text v-if="ivBusy" class="ix-ivbusy">载入中…</text>
+            <div class="ix-ivtop">
+                <div class="ix-chip" @click="closeImage"><text class="ix-chiptxt">关闭</text></div>
+                <text class="ix-ivtitle">{{ imgView.alt || '查看图片' }}</text>
+                <div :class="ivSaveMsg === '已保存' ? 'ix-chip-on' : 'ix-chip'" @click="saveImage"><text :class="ivSaveMsg === '已保存' ? 'ix-chiptxt-on' : 'ix-chiptxt'">{{ ivSaveMsg || '保存' }}</text></div>
+            </div>
+            <div class="ix-ivzoom">
+                <div v-for="z in zoomLevels" :key="z" :class="z === imgZoom ? 'ix-zchip-on' : 'ix-zchip'" @click="setZoom(z)"><text :class="z === imgZoom ? 'ix-ztxt-on' : 'ix-ztxt'">{{ z }}x</text></div>
+                <div v-if="imgZoom > 1" class="ix-panbtn" @click="pan(-1, 0)"><text class="ix-pantxt">←</text></div>
+                <div v-if="imgZoom > 1" class="ix-panbtn" @click="pan(1, 0)"><text class="ix-pantxt">→</text></div>
+                <div v-if="imgZoom > 1" class="ix-panbtn" @click="pan(0, -1)"><text class="ix-pantxt">↑</text></div>
+                <div v-if="imgZoom > 1" class="ix-panbtn" @click="pan(0, 1)"><text class="ix-pantxt">↓</text></div>
+            </div>
+            <text v-if="imgZoom > 1 && imgView.w" class="ix-ivpos">{{ ivPosText }}</text>
+        </div>
+
         <!-- 人设切换层已经搬到设置页（人设与角色 → 切换人设）：
              主界面留一个能一键换掉整套档案的入口，误触代价太大 -->
     </div>
@@ -215,6 +275,7 @@ import { sendChat, sendOnce, fetchBalance, searchWeb } from '../../services/api.
 import { restoreHoliday, ensureHoliday } from '../../services/holiday.js'
 import { openTextEditor } from '../../services/ime.js'
 import { listPhotos, toDataUrl, launchCamera, photoDirStamp } from '../../services/media.js'
+import { fetchImage, getImagePath, saveToAlbum, probeSize, cropView } from '../../services/imgdl.js'
 import { navTo, log } from '../../services/platform.js'
 import { isReady } from '../../lib/settings.js'
 import { buildBody, describeBody } from '../../lib/params.js'
@@ -241,6 +302,19 @@ const reasonOpenSet = {}
 const srcOpenSet = {}
 // 地图查询结果的展开状态
 const mapOpenSet = {}
+// 网络图片的下载状态：src → 'pending'|'ok'|'err'（下载好后的 file:// 路径由
+// imgdl 的 urlCache 缓存，这里只记"是否已下完"用于触发重渲染 / 显示失败占位）
+const imgDone = {}
+// 一张回答里可能同时下好几张图。每下完一张就 $forceUpdate 会把整页重渲染 N 次，
+// 长回答上就是肉眼可见的卡顿 —— 统一攒 260ms 刷一次。
+let imgRefreshTimer = null
+function scheduleImgRefresh(vm) {
+    if (imgRefreshTimer) return
+    imgRefreshTimer = setTimeout(function () {
+        imgRefreshTimer = null
+        if (vm && !vm.destroyed) vm.$forceUpdate()
+    }, 260)
+}
 // 展开状态一律按消息 id 记账；调用方传消息对象或 id 都能拿到同一个 key。
 // （模板里 v-if 曾写成 srcOpen(m.id)，而方法取的是 m.id → undefined，恒为 false：
 //   标签能变 ▲，列表却永远不出现。）
@@ -281,6 +355,12 @@ export default {
             maxImages: MAX_IMAGES,
             delId: '',
             urlCache: {},
+            // 图片查看器：{ path, alt }，1–8 倍缩放
+            imgView: null,
+            imgZoom: 1,
+            ivSaveMsg: '',
+            ivBusy: false,
+            ivSeq: 0,
             // 选中要操作的消息（点消息正文选中，再出「重新生成 / 修改内容」）
             selId: '',
             // 待确认的操作 { kind, id, text }：只有该句后面还有内容时才弹
@@ -314,6 +394,48 @@ export default {
             const f = getFit()
             if (!f || !f.ok || !f.apply) return {}
             return { height: f.stageH + 'px' }
+        },
+        // 图片显示开关（默认开；只有显式 false 才关）
+        showImages() {
+            return !this.settings || this.settings.showImages !== false
+        },
+        // 白字黑底：纯黑背景 + 纯白正文/公式。
+        // 公式能变白的前提是 color 写在 <latex> 自己身上（真机实验：写在 richtext 上无效）。
+        whiteOnBlack() {
+            return !!(this.settings && this.settings.whiteOnBlack)
+        },
+        rootStyle() {
+            const s = Object.assign({}, this.pageStyle)
+            if (this.whiteOnBlack) s.backgroundColor = '#000000'
+            return s
+        },
+        // 图片查看器：1x 铺满可视区（936×210），2x 起用 ffmpeg 裁切出视野再显示。
+        zoomLevels() {
+            return [1, 2, 3, 4, 5, 6, 7, 8]
+        },
+        // 原图 1x 时铺进 936×210 需要的缩放比（小于 1 = 原图比可视区大）
+        ivBaseScale() {
+            const v = this.imgView
+            if (!v || !v.w || !v.h) return 1
+            return Math.min(936 / v.w, 210 / v.h)
+        },
+        // 当前档位下，视野覆盖原图多大一块（源图像素）
+        ivWin() {
+            const v = this.imgView
+            if (!v || !v.w || !v.h) return { w: 1, h: 1 }
+            const s = this.ivBaseScale * this.imgZoom
+            return {
+                w: Math.min(v.w, Math.max(1, 936 / s)),
+                h: Math.min(v.h, Math.max(1, 210 / s))
+            }
+        },
+        ivPosText() {
+            const v = this.imgView
+            if (!v || !v.w) return ''
+            const w = this.ivWin
+            const pct = Math.round((v.ox + w.w / 2) / v.w * 100)
+            const pctY = Math.round((v.oy + w.h / 2) / v.h * 100)
+            return '可见 ' + Math.round(w.w) + '×' + Math.round(w.h) + ' px　位置 ' + pct + '% / ' + pctY + '%'
         },
         conv() {
             for (let i = 0; i < this.convs.length; i++) if (this.convs[i].id === this.convId) return this.convs[i]
@@ -1087,6 +1209,7 @@ export default {
                     systemPrompt: sysPrompt,
                     memoryText: memOn ? memText : '',
                     maxMessages: maxMsgs,
+                    chemHint: settings.chemImage !== false,
                     imageUrlOf: (path) => urlMap[path] || this.urlCache[path] || null
                 })
 
@@ -1369,10 +1492,13 @@ export default {
             return value
         },
         // ---------- 纸面模式 ----------
-        // 原生 <latex> 只会画纯黑字形（引擎忽略 CSS color），所以"会出现原生公式的回答"
-        // 整条必须是浅底。只给公式自己垫一块白条的话，解题过程里就是一条条白补丁，
+        // 原生 <latex> 的 color 必须写在它**自己**身上（写在 richtext 上无效，真机实验确认），
+        // 早期没摸清这点时公式只会画黑字，只好给"会出现原生公式的回答"整条垫浅底。
+        // 只给公式自己垫一块白条的话，解题过程里就是一条条白补丁，
         // 而且短公式会把整行涂白 —— 看着像排版事故。
         paper(m) {
+            // 白字黑底模式下公式本来就是白字，不需要再垫浅色"纸面"
+            if (this.whiteOnBlack) return false
             if (!m || m.role !== 'assistant') return false
             if (m.__paper) return true   // 一旦成为纸面就保持，避免流式过程中来回闪
             const src = m.content || ''
@@ -1383,11 +1509,26 @@ export default {
             if (v) m.__paper = true
             return v
         },
-        // 类名按纸面/深色二选一（不同时挂两个类：本平台多类同属性优先级不可靠）
+        // 类名按 白字黑底 / 纸面 / 深色 三选一（不同时挂两个类：本平台多类同属性优先级不可靠）
         cls(base, m) {
+            if (this.whiteOnBlack) return base + '-w'
             return this.paper(m) ? base + '-p' : base
         },
         msgStyle(m) {
+            if (this.whiteOnBlack) {
+                // 选中态给一层近黑灰，不改类名（多类叠加优先级不可靠）
+                if (this.selId === m.id) {
+                    return {
+                        backgroundColor: '#1c1c1c',
+                        borderRadius: '8px',
+                        paddingLeft: '8px',
+                        paddingRight: '8px',
+                        paddingTop: '4px',
+                        paddingBottom: '4px'
+                    }
+                }
+                return {}
+            }
             if (this.paper(m)) return {
                 backgroundColor: '#f4f2ea',
                 borderRadius: '8px',
@@ -1409,9 +1550,15 @@ export default {
             }
             return {}
         },
-        // 纸面里公式不再需要自己的底色（整条已经是纸），把卡片收成"无内边距、透明"
+        // 整条被 \boxed{} 包住的公式：改用 CSS 边框（原生框不会折行，长文字会出屏）
+        mathBoxClass(b, m) {
+            const p = this.whiteOnBlack ? '-w' : (this.paper(m) ? '-p' : '')
+            return (b.boxed ? 'ix-mathbox' : 'ix-mathcard') + p
+        },
+        // 纸面里公式不再需要自己的底色（整条已经是纸），把卡片收成"无内边距、透明"。
+        // 白字黑底同理：公式已经是白字，不需要浅色卡片。
         mathCardStyle(m) {
-            if (!this.paper(m)) return {}
+            if (!this.paper(m) && !this.whiteOnBlack) return {}
             return {
                 backgroundColor: 'rgba(0,0,0,0)',
                 paddingLeft: '0px',
@@ -1420,26 +1567,47 @@ export default {
                 paddingBottom: '0px'
             }
         },
+        // 原生 latex 只认写在**自己身上**的 color（真机实验：写 richtext 上无效）。
+        // 纸面 → 黑字；白字黑底 / 深色 → 白字。深色下顺带修好行内公式"黑字压黑底"。
+        latexStyle(m) {
+            if (this.paper(m)) return { color: '#101016' }
+            return { color: '#ffffff' }
+        },
         runClass(r, m) {
-            const p = this.paper(m) ? '-p' : ''
-            if (r.code) return 'ix-run ix-runcode'
+            const p = this.whiteOnBlack ? '-w' : (this.paper(m) ? '-p' : '')
+            if (r.code) return 'ix-run ix-runcode' + p
             if (r.bold) return 'ix-run ix-runbold' + p
             if (r.italic) return 'ix-run ix-runit' + p
             if (r.strike) return 'ix-run ix-runstrike' + p
             return 'ix-run' + p
         },
+        // 标题里的 run：字号要跟标题 level 一致，不能套 .ix-run 的 15px。
+        // 加粗/斜体在标题里视觉差异小，统一用标题字色；代码仍高亮。
+        headRunClass(r, b, m) {
+            const p = this.whiteOnBlack ? '-w' : (this.paper(m) ? '-p' : '')
+            if (r.code) return 'ix-runcode' + p
+            const lv = (b.level <= 1) ? 'h1' : (b.level === 2 ? 'h2' : 'h3')
+            if (r.bold) return 'ix-' + lv + 'run' + p + ' ix-headbold'
+            return 'ix-' + lv + 'run' + p
+        },
+        // 表格单元格的 runs（计划阶段已按列宽把行内公式锁成 Unicode）
+        cellRuns(b, ri, ci) {
+            const runs = b.cellRuns
+            if (runs && runs[ri]) return runs[ri][ci] || []
+            return []
+        },
         headClass(b, m) {
-            const p = this.paper(m) ? '-p' : ''
+            const p = this.whiteOnBlack ? '-w' : (this.paper(m) ? '-p' : '')
             if (b.level <= 1) return 'ix-h1' + p
             if (b.level === 2) return 'ix-h2' + p
             return 'ix-h3' + p
         },
         tblRowClass(ri, m) {
-            const p = this.paper(m) ? '-p' : ''
+            const p = this.whiteOnBlack ? '-w' : (this.paper(m) ? '-p' : '')
             return (ri === 0 ? 'ix-tblhrow' : 'ix-tblbrow') + p
         },
         tblCellClass(ri, m) {
-            const p = this.paper(m) ? '-p' : ''
+            const p = this.whiteOnBlack ? '-w' : (this.paper(m) ? '-p' : '')
             return (ri === 0 ? 'ix-tblhcell' : 'ix-tblcell') + p
         },
         roleLabel(m) {
@@ -1521,6 +1689,149 @@ export default {
         fileSrc(path) {
             return 'file://' + path
         },
+        // 网络图片：渲染时**只查缓存**，没下好就排一次异步下载。
+        // 关键：不能在渲染函数里同步调 shell（mkdir/rm/起 curl）—— 那会把首帧卡住，
+        // 一条回答带几张图时就是用户说的"一下载图片就很卡"。这里 setTimeout 交给
+        // 下一轮事件循环，imgdl 内部还有限并发队列。
+        // showImages 关掉时一律返回空（不下载、不显示，由模板落到占位提示）。
+        imgSrc(src) {
+            if (this.showImages === false) return ''
+            const u = String(src || '')
+            if (!u) return ''
+            const cached = getImagePath(u)
+            if (cached) { imgDone[u] = 'ok'; return cached }
+            if (imgDone[u]) return '' // 已尝试过（下载中/失败），不重复触发
+            imgDone[u] = 'pending'
+            const self = this
+            setTimeout(function () {
+                fetchImage(u).then(function (r) {
+                    imgDone[u] = r.ok ? 'ok' : 'err'
+                    scheduleImgRefresh(self)
+                })
+            }, 0)
+            return ''
+        },
+        imgFail(src) {
+            return imgDone[String(src || '')] === 'err'
+        },
+        graphLabel(b) {
+            const l = String(b.lang || '').toLowerCase()
+            if (l === 'mermaid') return '流程图'
+            if (l === 'svg') return 'SVG'
+            return '图形'
+        },
+
+        // ---------- 图片查看器 ----------
+        // 点回答里的图 → 全屏查看，1–8 倍缩放（放大靠裁切，见模板注释）。
+        // 路径必须已经下好：屏幕上能看见图，说明 imgSrc 已经返回过 file://。
+        openImage(src, alt) {
+            const p = this.imgSrc(src)
+            if (!p) { this.flash('图片还在下载'); return }
+            this.openView(p.replace(/^file:\/\//, ''), alt)
+        },
+        openLocalImage(path, name) {
+            const p = String(path || '')
+            if (!p) return
+            this.openView(p.replace(/^file:\/\//, ''), name)
+        },
+        openView(filePath, alt) {
+            if (!filePath) return
+            this.imgView = {
+                src: filePath,
+                path: 'file://' + filePath,
+                alt: String(alt || ''),
+                w: 0,
+                h: 0,
+                ox: 0,
+                oy: 0,
+                cx: 0,
+                cy: 0
+            }
+            this.imgZoom = 1
+            this.ivSaveMsg = ''
+            this.ivBusy = false
+            this.ivSeq++
+            const self = this
+            // 原图尺寸要问 ffmpeg（execShell 没有回显，所以落文件再读）
+            probeSize(filePath).then(function (s) {
+                if (self.destroyed || !self.imgView) return
+                if (s) {
+                    self.imgView.w = s.w
+                    self.imgView.h = s.h
+                    self.imgView.cx = s.w / 2
+                    self.imgView.cy = s.h / 2
+                }
+            })
+        },
+        closeImage() {
+            this.imgView = null
+            this.imgZoom = 1
+            this.ivSaveMsg = ''
+            this.ivBusy = false
+            this.ivSeq++
+        },
+        setZoom(z) {
+            const v = this.imgView
+            if (!v) return
+            // 换档时中心点保持不变（先把当前视野中心换算成源图坐标）
+            const win = this.ivWin
+            if (v.w && v.h) {
+                v.cx = v.ox + win.w / 2
+                v.cy = v.oy + win.h / 2
+            }
+            this.imgZoom = z
+            this.renderView()
+        },
+        pan(dx, dy) {
+            const v = this.imgView
+            if (!v || !v.w || !v.h) return
+            const win = this.ivWin
+            v.cx = v.cx + dx * win.w * 0.6
+            v.cy = v.cy + dy * win.h * 0.6
+            this.renderView()
+        },
+        async renderView() {
+            const v = this.imgView
+            if (!v || !v.w || !v.h) return
+            // 1x 直接显示原图（936×210 contain，平台画得出来），不必裁
+            if (this.imgZoom <= 1) {
+                v.ox = 0
+                v.oy = 0
+                v.path = 'file://' + v.src
+                this.ivBusy = false
+                return
+            }
+            const win = this.ivWin
+            const maxX = Math.max(0, v.w - win.w)
+            const maxY = Math.max(0, v.h - win.h)
+            const ox = Math.min(Math.max(0, v.cx - win.w / 2), maxX)
+            const oy = Math.min(Math.max(0, v.cy - win.h / 2), maxY)
+            v.ox = ox
+            v.oy = oy
+            v.cx = ox + win.w / 2
+            v.cy = oy + win.h / 2
+            const seq = ++this.ivSeq
+            this.ivBusy = true
+            const r = await cropView(v.src, ox, oy, win.w, win.h, v.w, v.h)
+            if (this.destroyed || !this.imgView || seq !== this.ivSeq) return
+            this.ivBusy = false
+            if (r.ok) this.imgView.path = r.path
+            else this.flash(r.error || '放大失败')
+        },
+        saveImage() {
+            const v = this.imgView
+            if (!v || !v.src) return
+            if (this.ivSaveMsg === '保存中…' || this.ivSaveMsg === '已保存') return
+            this.ivSaveMsg = '保存中…'
+            const self = this
+            // 存的是原图（不是当前裁切出来的视野图），文件名用图片说明
+            saveToAlbum('file://' + v.src, v.alt || '').then(function (r) {
+                if (self.destroyed) return
+                self.ivSaveMsg = r.ok ? '已保存' : '保存失败'
+                if (!r.ok) self.flash(r.error || '保存失败')
+                setTimeout(function () { if (!self.destroyed) self.ivSaveMsg = '' }, 2200)
+            })
+        },
 
         scrollToBottom(force) {
             const self = this
@@ -1549,6 +1860,132 @@ export default {
     flex-direction: column;
     background-color: #16161a;
     position: relative;
+}
+
+/* ---------- 图片查看器 ---------- */
+.ix-imgview {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 936px;
+    height: 280px;
+    background-color: #000000;
+}
+
+/* 图片本身就是一张 936×210 的“视野图”（1x 是原图 contain，2x 起是 ffmpeg 裁出来的），
+   所以这里不需要任何 scroller / transform，尺寸永远恒定。 */
+.ix-ivimg {
+    position: absolute;
+    top: 36px;
+    left: 0;
+    border-radius: 0;
+}
+
+.ix-ivbusy {
+    position: absolute;
+    top: 120px;
+    left: 400px;
+    width: 136px;
+    font-size: 13px;
+    color: #d8d8e0;
+    background-color: rgba(0, 0, 0, 0.6);
+    padding: 6px;
+    border-radius: 4px;
+    text-align: center;
+}
+
+/* 放大时的位置提示（可见区域多大、当前在原图的百分之几） */
+.ix-ivpos {
+    position: absolute;
+    top: 40px;
+    left: 10px;
+    font-size: 11px;
+    color: #9a9aa8;
+}
+
+.ix-panbtn {
+    width: 36px;
+    height: 24px;
+    margin-left: 6px;
+    border-radius: 5px;
+    background-color: #3a3a46;
+    flex-direction: row;
+    align-items: center;
+    justify-content: center;
+}
+
+.ix-pantxt {
+    font-size: 14px;
+    color: #ffffff;
+}
+
+.ix-ivtop {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 936px;
+    height: 36px;
+    flex-direction: row;
+    align-items: center;
+    padding-left: 10px;
+    padding-right: 10px;
+    background-color: rgba(0, 0, 0, 0.66);
+}
+
+.ix-ivtitle {
+    flex: 1;
+    font-size: 13px;
+    color: #ffffff;
+    margin-left: 8px;
+    margin-right: 8px;
+    lines: 1;
+    text-overflow: ellipsis;
+}
+
+.ix-ivzoom {
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    width: 936px;
+    height: 34px;
+    flex-direction: row;
+    align-items: center;
+    justify-content: center;
+    background-color: rgba(0, 0, 0, 0.66);
+}
+
+.ix-zchip {
+    flex-direction: row;
+    align-items: center;
+    height: 24px;
+    padding-left: 12px;
+    padding-right: 12px;
+    border-radius: 5px;
+    background-color: #2a2a33;
+    margin-left: 4px;
+    margin-right: 4px;
+}
+
+.ix-zchip-on {
+    flex-direction: row;
+    align-items: center;
+    height: 24px;
+    padding-left: 12px;
+    padding-right: 12px;
+    border-radius: 5px;
+    background-color: #4ade80;
+    margin-left: 4px;
+    margin-right: 4px;
+}
+
+.ix-ztxt {
+    font-size: 12px;
+    color: #cfcfd8;
+}
+
+.ix-ztxt-on {
+    font-size: 12px;
+    color: #0d1a12;
 }
 
 /* 全屏覆盖层（图片选择 / 会话抽屉）。
@@ -1977,15 +2414,46 @@ export default {
     align-items: center;
 }
 
+/* \boxed{…}：边框由页面画（原生框不会折行，长文字会画出屏幕）。
+   内容可能是原生公式，也可能是折好行的 Unicode 文本，所以用纵向容器。 */
+.ix-mathbox {
+    flex-direction: column;
+    align-items: center;
+    padding-top: 4px;
+    padding-bottom: 4px;
+    padding-left: 10px;
+    padding-right: 10px;
+    border-width: 1px;
+    border-color: #5a5a68;
+    border-radius: 6px;
+}
+
+.ix-mathbox-p {
+    flex-direction: column;
+    align-items: center;
+    padding-top: 4px;
+    padding-bottom: 4px;
+    padding-left: 10px;
+    padding-right: 10px;
+    border-width: 1px;
+    border-color: #b9b6ac;
+    border-radius: 6px;
+}
+
 /* 断不动、退回 Unicode 近似的公式也落在浅色纸上，所以这里用深色字 */
 .ix-mathfallback {
     font-size: 15px;
     color: #16161d;
 }
 
-.ix-code {
-    font-size: 13px;
-    color: #cfd6e4;
+.ix-mathfallback-p {
+    font-size: 15px;
+    color: #16161d;
+}
+
+/* 代码块：逐行渲染。单条 <text> 里带换行会被吃掉，长行还会直接画出屏幕 */
+.ix-codebox {
+    flex-direction: column;
     background-color: #1b1b21;
     padding: 8px;
     border-radius: 6px;
@@ -1993,11 +2461,33 @@ export default {
     margin-bottom: 4px;
 }
 
+.ix-codebox-p {
+    flex-direction: column;
+    background-color: #26262f;
+    padding: 8px;
+    border-radius: 6px;
+    margin-top: 4px;
+    margin-bottom: 4px;
+}
+
+.ix-codeline {
+    font-size: 13px;
+    color: #cfd6e4;
+}
+
+.ix-codeline-p {
+    font-size: 13px;
+    color: #e6e2d6;
+}
+
 .ix-h1 {
     font-size: 19px;
     color: #ffffff;
     margin-top: 4px;
     margin-bottom: 2px;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
 }
 
 .ix-h2 {
@@ -2005,6 +2495,9 @@ export default {
     color: #f0f0f6;
     margin-top: 4px;
     margin-bottom: 2px;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
 }
 
 .ix-h3 {
@@ -2012,7 +2505,15 @@ export default {
     color: #e4e4ec;
     margin-top: 3px;
     margin-bottom: 2px;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
 }
+
+/* 标题内的文字 run：字号跟标题 level 对齐（text 不继承父 div 的 font-size） */
+.ix-h1run { font-size: 19px; color: #ffffff; }
+.ix-h2run { font-size: 17px; color: #f0f0f6; }
+.ix-h3run { font-size: 15px; color: #e4e4ec; }
 
 .ix-quote {
     font-size: 14px;
@@ -2020,6 +2521,9 @@ export default {
     border-left-width: 2px;
     border-left-color: #3d3d4a;
     padding-left: 8px;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
 }
 
 .ix-hr {
@@ -2099,6 +2603,58 @@ export default {
 
 .ix-thumbimg {
     border-radius: 4px;
+}
+
+/* 回答里的网络图片 */
+.ix-imgblk {
+    flex-direction: column;
+    margin-top: 6px;
+    margin-bottom: 6px;
+}
+
+.ix-msgimg {
+    width: 480px;
+    height: 240px;
+    border-radius: 6px;
+}
+
+.ix-inlineimg {
+    width: 120px;
+    height: 80px;
+    border-radius: 4px;
+    margin-right: 4px;
+}
+
+.ix-imgload {
+    font-size: 13px;
+    color: #8a8a98;
+    padding: 6px;
+}
+
+.ix-imgfail {
+    font-size: 13px;
+    color: #c0787c;
+    padding: 4px;
+}
+
+.ix-graph {
+    flex-direction: column;
+    margin-top: 4px;
+    margin-bottom: 4px;
+    padding: 6px;
+    background-color: #1b1b21;
+    border-radius: 6px;
+}
+
+.ix-graphtip {
+    font-size: 12px;
+    color: #c0a060;
+    margin-bottom: 2px;
+}
+
+.ix-graphtext {
+    font-size: 11px;
+    color: #8a8a96;
 }
 
 .ix-thumbname {
@@ -2385,9 +2941,13 @@ export default {
 .ix-runcode-p { font-size: 14px; color: #ffd479; background-color: #2a2a33; }
 .ix-runstrike-p { font-size: 15px; color: #7c7c88; text-decoration: line-through; }
 
-.ix-h1-p { font-size: 19px; color: #0f0f14; margin-top: 4px; margin-bottom: 2px; }
-.ix-h2-p { font-size: 17px; color: #12121a; margin-top: 4px; margin-bottom: 2px; }
-.ix-h3-p { font-size: 15px; color: #1a1a22; margin-top: 3px; margin-bottom: 2px; }
+.ix-h1-p { font-size: 19px; color: #0f0f14; margin-top: 4px; margin-bottom: 2px; flex-direction: row; flex-wrap: wrap; align-items: center; }
+.ix-h2-p { font-size: 17px; color: #12121a; margin-top: 4px; margin-bottom: 2px; flex-direction: row; flex-wrap: wrap; align-items: center; }
+.ix-h3-p { font-size: 15px; color: #1a1a22; margin-top: 3px; margin-bottom: 2px; flex-direction: row; flex-wrap: wrap; align-items: center; }
+
+.ix-h1run-p { font-size: 19px; color: #0f0f14; }
+.ix-h2run-p { font-size: 17px; color: #12121a; }
+.ix-h3run-p { font-size: 15px; color: #1a1a22; }
 
 .ix-quote-p {
     font-size: 14px;
@@ -2395,6 +2955,9 @@ export default {
     border-left-width: 2px;
     border-left-color: #c9c6bc;
     padding-left: 8px;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
 }
 
 .ix-hr-p { font-size: 12px; color: #c4c2b8; }
@@ -2428,4 +2991,84 @@ export default {
 }
 
 .ix-reasontext-p { font-size: 12px; color: #55555f; }
+
+/* ---------- 白字黑底变体 ----------
+   和纸面一样自成一体：页面按 whiteOnBlack 返回这一套，不与深色类同时挂。
+   公式的白字由 <latex style="color:#ffffff"> 负责（写在 richtext 上无效）。 */
+.ix-run-w { font-size: 15px; color: #ffffff; }
+.ix-runbold-w { font-size: 15px; color: #ffffff; }
+.ix-runit-w { font-size: 15px; color: #f0e6ff; }
+.ix-runcode-w { font-size: 14px; color: #ffe9b0; background-color: #1a1a1a; }
+.ix-runstrike-w { font-size: 15px; color: #8a8a8a; text-decoration: line-through; }
+
+.ix-h1-w { font-size: 19px; color: #ffffff; margin-top: 4px; margin-bottom: 2px; flex-direction: row; flex-wrap: wrap; align-items: center; }
+.ix-h2-w { font-size: 17px; color: #ffffff; margin-top: 4px; margin-bottom: 2px; flex-direction: row; flex-wrap: wrap; align-items: center; }
+.ix-h3-w { font-size: 15px; color: #ffffff; margin-top: 3px; margin-bottom: 2px; flex-direction: row; flex-wrap: wrap; align-items: center; }
+
+.ix-h1run-w { font-size: 19px; color: #ffffff; }
+.ix-h2run-w { font-size: 17px; color: #ffffff; }
+.ix-h3run-w { font-size: 15px; color: #ffffff; }
+
+.ix-quote-w {
+    font-size: 14px;
+    color: #e8e8e8;
+    border-left-width: 2px;
+    border-left-color: #555555;
+    padding-left: 8px;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+}
+
+.ix-hr-w { font-size: 12px; color: #444444; }
+
+.ix-limark-w { font-size: 15px; color: #bbbbbb; width: 18px; }
+
+.ix-codebox-w {
+    flex-direction: column;
+    background-color: #0d0d0d;
+    padding: 8px;
+    border-radius: 6px;
+    margin-top: 4px;
+    margin-bottom: 4px;
+}
+
+.ix-codeline-w { font-size: 13px; color: #f0f0f0; }
+
+.ix-mathcard-w {
+    flex-direction: column;
+    align-items: center;
+}
+
+.ix-mathbox-w {
+    flex-direction: column;
+    align-items: center;
+    padding-top: 4px;
+    padding-bottom: 4px;
+    padding-left: 10px;
+    padding-right: 10px;
+    border-width: 1px;
+    border-color: #666666;
+    border-radius: 6px;
+}
+
+.ix-mathfallback-w { font-size: 15px; color: #ffffff; }
+
+.ix-tbl-w { flex-direction: column; margin-top: 6px; margin-bottom: 6px; background-color: #0d0d0d; border-radius: 6px; }
+.ix-tblhrow-w { flex-direction: row; background-color: #1c1c1c; padding-top: 5px; padding-bottom: 5px; }
+.ix-tblbrow-w { flex-direction: row; background-color: #0d0d0d; padding-top: 5px; padding-bottom: 5px; }
+.ix-tblhcell-w { flex: 1; font-size: 12px; color: #ffffff; padding-left: 8px; padding-right: 8px; }
+.ix-tblcell-w { flex: 1; font-size: 12px; color: #e6e6e6; padding-left: 8px; padding-right: 8px; }
+
+.ix-reason-w {
+    background-color: #101010;
+    border-left-width: 2px;
+    border-left-color: #555555;
+    padding: 6px;
+    margin-bottom: 4px;
+}
+
+.ix-reasontext-w { font-size: 12px; color: #d0d0d0; }
+
+.ix-typing-w { font-size: 13px; color: #aaaaaa; }
 </style>

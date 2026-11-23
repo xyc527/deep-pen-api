@@ -24,6 +24,15 @@ export const DEFAULT_SETTINGS = {
   // 保存方式：'auto' 改一项存一项；'manual' 只在点顶部「保存」时落盘。
   // 两者互斥 —— manual 下所有改动只留在内存，顶部才会出现保存按钮
   saveMode: 'auto',
+  // 回答里的图片（markdown 图片块 / 行内图片，含化学结构式）是否显示。
+  // 关掉后不下载、不渲染，只留一行占位提示
+  showImages: true,
+  // 复杂化学结构式是否用「在线渲染成图片」的形式显示。开：注入约定让模型输出
+  // SMILES 图片 URL；关：退回文字线性式（H₂SO₄、CH₃CH₂OH 等），不请求图片
+  chemImage: true,
+  // 白字黑底：纯黑背景 + 纯白正文/标题/公式（原生 latex 的 color 写在 <latex>
+  // 自己身上才生效，写在 richtext 上无效 —— 真机实验确认）。默认关，保持原深色皮肤
+  whiteOnBlack: false,
   // 上下文压缩与记忆：超出历史窗口的对话折成"摘要记忆"继续带上，默认开。
   // 每个模式/人设各有一份自己的记忆，互不影响
   memory: normalizeMemory(MEMORY_DEFAULT),
@@ -62,6 +71,11 @@ export function normalizeSettings(raw) {
     showBalance: src.showBalance === false ? false : true,
     // 只认 'manual'，其它一律按自动保存（老配置没有这个字段 → 自动保存）
     saveMode: src.saveMode === 'manual' ? 'manual' : 'auto',
+    // 只有显式写 false 才关（老配置文件里没这个字段 → 视为开）
+    showImages: src.showImages === false ? false : true,
+    chemImage: src.chemImage === false ? false : true,
+    // 只有显式写 true 才开（老配置没有这个字段 → 保持原深色皮肤）
+    whiteOnBlack: src.whiteOnBlack === true,
     // 只认 'full'，其它一律单行（老配置没有这个字段 → 单行）
     sourceStyle: src.sourceStyle === 'full' ? 'full' : 'single',
     memory: normalizeMemory(src.memory),

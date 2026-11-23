@@ -91,15 +91,29 @@ export function latexToUnicode(src) {
   s = s.replace(/\\begin\s*\{[^{}]*\}/g, '').replace(/\\end\s*\{[^{}]*\}/g, ' ')
   s = s.replace(/\\begin\b/g, '').replace(/\\end\b/g, ' ')
 
-  // \boxed{…} / \fbox{…}：外框不表达语义，保留内容即可（否则会输出字面量 "boxed"）
+  // \boxed{…} / \fbox{…} / \framebox{…}：外框不表达语义，保留内容即可
+  // （否则会输出字面量 "boxed"）。必须**配平扫描**：`\boxed{\ce{Fe(OH)3}}`、
+  // `\boxed{\frac{a}{b}}` 里都嵌着花括号，单层正则 `[^{}]*` 根本匹配不上，
+  // 于是 \boxed 落到未知命令分支变成 "boxed"，里面的 \ce 也跟着一起废掉 ——
+  // 这就是"方框内的 \ce 不渲染"的根因。
+  s = unwrapBoxes(s)
+
+  // 化学式 \ce{…}：转成 Unicode（数字→下标、^→上标、->→箭头）。
+  // 必须在「分式/根式/上下标」之前处理，否则 \ce 内部的结构会被通用规则拆坏；
+  // 也要在「命令→符号」之前，否则 \ce 会落到未知命令分支输出字面量 "ce"。
+  // \ce 内容允许嵌套花括号（\ce{^{235}_{92}U} 的分组、\ce{Fe(OH)3} 的括号），
+  // 所以不能用单层正则，得配平扫描出完整的花括号块再喂给 ceToUnicode。
+  s = expandCe(s)
+
+  // \text{…} / \mathrm{…} 外壳去掉，保留内容（真机实测 \text 支持中文，这是降级路径）。
+  // 放在 \ce 展开**之后**：`\text{\ce{H2O}}` 展开前是嵌套花括号，单层正则匹配不到，
+  // 会留下 "textH₂O" 这种残字。循环几轮照顾 `\text{\mathrm{x}}` 这类套娃。
   for (let guard = 0; guard < 4; guard++) {
     const before = s
-    s = s.replace(/\\(boxed|fbox|framebox)\{([^{}]*)\}/g, '$2')
+    s = s.replace(/\\(text|mathrm|mathit|mathbf|mathsf|mathtt|mbox|operatorname|boldsymbol)\{([^{}]*)\}/g, '$2')
     if (s === before) break
   }
 
-  // \text{…} / \mathrm{…} 外壳去掉，保留内容（真机实测 \text 支持中文，这是降级路径）
-  s = s.replace(/\\(text|mathrm|mathit|mathbf|mathsf|mathtt|mbox|operatorname|boldsymbol)\{([^{}]*)\}/g, '$2')
   // 黑板体 / 花体
   s = s.replace(/\\mathbb\{([^{}]*)\}/g, (m, x) => mapLetters(x, BLACKBOARD))
   s = s.replace(/\\mathcal\{([^{}]*)\}/g, (m, x) => mapLetters(x, SCRIPT))
@@ -175,6 +189,216 @@ function mapLetters(x, table) {
   for (let i = 0; i < x.length; i++) out += table[x.charAt(i)] || x.charAt(i)
   return out
 }
+
+// ---------- 方框命令（\boxed / \fbox / \framebox）----------
+//
+// 固件原生引擎其实支持 \boxed（库里有 FBoxAtom/FramedBox），但有两个毛病：
+//   1) 框里的 \ce 一律不认（mhchem 是宏包），变成 "ceH2O" 这种源码；
+//   2) 框里的长 \text 不会折行，直接画出屏幕右边。
+// 所以整条被方框包住的公式改由页面画 CSS 边框：先解包，内容按普通公式排，
+// 文字类内容走 Unicode（能折行）。非顶层的 \boxed 仍交给原生引擎。
+const BOX_NAMES = ['boxed', 'fbox', 'framebox']
+
+// 从 open（指向 `{`）开始找配平的右花括号，返回下标；不配平返回 -1。
+function matchBrace(s, open) {
+  let depth = 0
+  for (let i = open; i < s.length; i++) {
+    const c = s.charAt(i)
+    if (c === '\\') { i++; continue }
+    if (c === '{') depth++
+    else if (c === '}') { depth--; if (depth === 0) return i }
+  }
+  return -1
+}
+
+// 整条表达式是不是恰好被一个方框包住。返回 { cmd, inner } 或 null。
+export function topLevelBox(src) {
+  const s = String(src == null ? '' : src).trim()
+  for (let k = 0; k < BOX_NAMES.length; k++) {
+    const head = '\\' + BOX_NAMES[k]
+    if (s.indexOf(head) !== 0) continue
+    let i = head.length
+    // \framebox[3cm]{…} 的可选宽度参数
+    if (s.charAt(i) === '[') {
+      const close = s.indexOf(']', i)
+      if (close > 0) i = close + 1
+    }
+    if (s.charAt(i) !== '{') continue
+    const close = matchBrace(s, i)
+    if (close < 0) continue
+    if (s.slice(close + 1).trim()) continue // 后面还有内容，不是整条包住
+    return { cmd: BOX_NAMES[k], inner: s.slice(i + 1, close) }
+  }
+  return null
+}
+
+// 把字符串里所有方框命令换成它们的内容（配平扫描，支持任意嵌套）。
+export function unwrapBoxes(src) {
+  const s = String(src == null ? '' : src)
+  let out = ''
+  let i = 0
+  while (i < s.length) {
+    if (s.charAt(i) === '\\') {
+      let hit = ''
+      for (let k = 0; k < BOX_NAMES.length; k++) {
+        if (s.indexOf('\\' + BOX_NAMES[k], i) === i) { hit = BOX_NAMES[k]; break }
+      }
+      if (hit) {
+        let j = i + hit.length + 1
+        // 命令名后面必须是 `[` 或 `{`，别误伤 \boxedX 之类
+        if (s.charAt(j) === '[') {
+          const close = s.indexOf(']', j)
+          if (close > 0) j = close + 1
+        }
+        if (s.charAt(j) === '{') {
+          const close = matchBrace(s, j)
+          if (close > 0) {
+            out += unwrapBoxes(s.slice(j + 1, close))
+            i = close + 1
+            continue
+          }
+        }
+      }
+    }
+    out += s.charAt(i)
+    i++
+  }
+  return out
+}
+
+// 把字符串里所有 \ce{…} 用 ceToUnicode 展开。花括号配平扫描，支持嵌套分组。
+function expandCe(s) {
+  if (String(s).indexOf('\\ce') < 0) return String(s)
+  let out = ''
+  let i = 0
+  const src = String(s)
+  while (i < src.length) {
+    // 找 \ce（后面必须紧跟 {，避免误伤 \cell / \cdot 之类）
+    const idx = src.indexOf('\\ce', i)
+    if (idx < 0) { out += src.slice(i); break }
+    out += src.slice(i, idx)
+    // \ce 和 { 之间允许空格（mhchem 本身允许，模型也常这么写）
+    let brace = idx + 3
+    while (brace < src.length && /\s/.test(src.charAt(brace))) brace++
+    if (src.charAt(brace) !== '{') { out += '\\ce'; i = idx + 3; continue }
+    // 配平扫描出 {} 块
+    let depth = 0
+    let j = brace
+    for (; j < src.length; j++) {
+      const c = src.charAt(j)
+      if (c === '\\') { j++; continue }
+      if (c === '{') depth++
+      else if (c === '}') { depth--; if (depth === 0) { j++; break } }
+    }
+    const body = src.slice(brace + 1, j - 1)
+    out += ceToUnicode(body)
+    i = j
+  }
+  return out
+}
+
+// ---------- 化学式 \ce{…}（mhchem 语法）→ Unicode ----------
+//
+// 设备没有能排化学结构式的引擎，原生 <latex> 也不认 \ce（mhchem 是宏包，固件没装）。
+// 走 Unicode 近似：数字变下标、^ 变上标（电荷/质量数）、_ 变下标（原子序数）、
+// -> 变箭头。复杂有机结构式（苯环、六元环、立体构型）Unicode 无能为力，只能
+// 保留线性展开式（如 \ce{CH3CH2OH} → CH₃CH₂OH），结构信息交给文字说明。
+//
+// 规则（贪心、从左到右）：
+//   元素符号后的数字 → 下标；符号后的 ^N / ^N+ / ^N- → 上标（电荷）；
+//   独立的 ^A_B X（核素写法）→ 左上标 A、左下标 B；
+//   - / = / # → 单/双/三键；-> → →；+ 前是元素则保留（离子）；. 保留（水合物点）。
+function ceToUnicode(src) {
+  const s = String(src == null ? '' : src)
+  if (!s) return ''
+  // 化学方程式 / 平衡箭头
+  let t = s.replace(/->/g, '→').replace(/<=>/g, '⇌').replace(/<->/g, '⇌').replace(/<-/g, '←')
+  // 反应条件（\ce{A ->[高温] B}）里的方括号标注：收到括号里
+  t = t.replace(/\[([^\]]{0,20})\]/g, '（$1）')
+
+  let out = ''
+  let i = 0
+  const isDigit = (c) => /[0-9]/.test(c)
+
+  // 把数字串转成下标
+  const toSub = (digits) => digits.split('').map((d) => SUB[d] || d).join('')
+  // 把（可能带 +/- 的）串转成上标
+  const toSup = (x) => String(x).split('').map((c) => SUP[c] || c).join('')
+
+  while (i < t.length) {
+    const c = t.charAt(i)
+
+    // ^ 上标：电荷 / 质量数（^2- / ^3+ / ^2+ / ^{235} 等）。
+    // 紧跟一段 [+-0-9]，或一个 {…} 分组。
+    if (c === '^') {
+      let j = i + 1
+      let sup = ''
+      if (t.charAt(j) === '{') {
+        const close = t.indexOf('}', j + 1)
+        if (close > j) { sup = t.slice(j + 1, close); j = close + 1 }
+      } else {
+        while (j < t.length && /[0-9+\-]/.test(t.charAt(j))) { sup += t.charAt(j); j++ }
+      }
+      if (sup) { out += toSup(sup); i = j; continue }
+      out += c; i++; continue
+    }
+
+    // _ 下标：原子序数（^{235}_{92}U 的 _{92}）。紧跟数字或 {…} 分组。
+    if (c === '_') {
+      let j = i + 1
+      let sub = ''
+      if (t.charAt(j) === '{') {
+        const close = t.indexOf('}', j + 1)
+        if (close > j) { sub = t.slice(j + 1, close); j = close + 1 }
+      } else {
+        while (j < t.length && /[0-9]/.test(t.charAt(j))) { sub += t.charAt(j); j++ }
+      }
+      if (sub) { out += toSub(sub); i = j; continue }
+      out += c; i++; continue
+    }
+
+    // 元素符号：大写开头，可跟一个小写；后面紧跟数字 → 下标
+    if (/[A-Z]/.test(c)) {
+      let sym = c
+      i++
+      if (i < t.length && /[a-z]/.test(t.charAt(i))) { sym += t.charAt(i); i++ }
+      // 后面连续数字 → 下标
+      if (i < t.length && isDigit(t.charAt(i))) {
+        let digits = ''
+        while (i < t.length && isDigit(t.charAt(i))) { digits += t.charAt(i); i++ }
+        out += sym + toSub(digits)
+      } else {
+        out += sym
+      }
+      continue
+    }
+
+    // 小写字母（单独的 e、或跟在括号后）——照原样
+    if (/[a-z]/.test(c)) { out += c; i++; continue }
+
+    // 数字开头（罕见，比如 \ce{2H2O} 的系数）：系数不加下标
+    if (isDigit(c)) {
+      // 看前面是否刚输出过元素符号：如果是，这段数字其实是下标（但上面已处理）。
+      // 这里只处理"系数"情况，直接照抄。
+      out += c; i++; continue
+    }
+
+    // 右括号 / 圆括号后紧跟数字 → 下标（\ce{Ca(OH)2} → Ca(OH)₂）
+    if (c === ')' && i + 1 < t.length && isDigit(t.charAt(i + 1))) {
+      let digits = ''
+      i++
+      while (i < t.length && isDigit(t.charAt(i))) { digits += t.charAt(i); i++ }
+      out += ')' + toSub(digits)
+      continue
+    }
+
+    // 键、括号、点、空格等：照抄
+    out += c
+    i++
+  }
+  return out
+}
+
 
 function accent(x, mark) {
   if (!x) return ''
@@ -556,6 +780,9 @@ export function canTypeset(src, maxWidth) {
   const limit = maxWidth || MATH_WIDTH_MAX
   const s = String(src || '').trim()
   if (!s) return false
+  // 化学式 \ce 固件引擎不认（mhchem 是宏包，没装），强行原生会画出 "ceCO2" 残字。
+  // 一律走 Unicode 近似（ceToUnicode 已把数字→下标、^→上标、->→箭头）。
+  if (/\\ce\{/.test(s)) return false
   // 长度按**最长一行**判，而不是整段：aligned 环境本来就有 5 行
   const rows = s.split(/\\\\/)
   for (let i = 0; i < rows.length; i++) if (rows[i].length > MATH_TYPESET_MAX * 2) return false
@@ -678,7 +905,9 @@ export function splitMath(text) {
 
   // 纯文本段里的 LaTeX 转义（\{ \} \$ \% \& \# \_）要还原成原字符，
   // 否则截断的残句会留下 "A_1=\{1" 这种原文痕迹。
-  const unescape = (t) => t.replace(/\\([{}$%&#_])/g, '$1')
+  // 裸写的 \ce{…}（不带 $ 定界符）也在这里展开成 Unicode 化学式，
+  // 否则模型直接在正文里写 \ce{CO2} 会漏出一片反斜杠源码。
+  const unescape = (t) => expandCe(t.replace(/\\([{}$%&#_])/g, '$1'))
   const pushText = () => {
     if (buf) { out.push({ type: 'text', value: unescape(buf) }); buf = '' }
   }
