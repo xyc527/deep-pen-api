@@ -258,6 +258,13 @@
             </div>
             <text v-if="imgZoom > 1 && imgView.w" class="ix-ivpos">{{ ivPosText }}</text>
         </div>
+
+        <!-- 启动异常兜底：不再留一块全黑的屏，把错误原文写在最上层（点一下重试）。
+             某些机型（如 P5 960×266）首屏异常时用户只看到黑屏，报「打开是黑的」，
+             有了这条才能拿到真实原因。 -->
+        <div v-if="bootErr" class="ix-booterr" @click="retryBoot">
+            <text class="ix-booterrtxt">启动出错：{{ bootErr }}（点此重试）</text>
+        </div>
     </div>
 </template>
 
@@ -339,6 +346,8 @@ export default {
             busy: false,
             cancelled: false,
             status: '',
+            // 启动链路抛出异常时把原因留在屏幕上（黑屏→可读报错），空串=正常
+            bootErr: '',
             photoSeen: null,
             watchTimer: null,
             photoStamp: null,
@@ -607,7 +616,24 @@ export default {
         this.refreshBalance(false)
     },
     methods: {
+        // 包一层：初始化任何一步抛异常，都要把原因留在屏幕上（否则用户只看到黑屏，
+        // 报「打开是黑的」——P5 那张工单就是这么来的，拿不到任何线索）
         async boot() {
+            this.bootErr = ''
+            try {
+                await this.bootInner()
+            } catch (e) {
+                const msg = String((e && e.message) || e || 'unknown')
+                this.bootErr = msg
+                log('boot-failed ' + msg)
+            }
+        },
+
+        retryBoot() {
+            this.boot()
+        },
+
+        async bootInner() {
             this.settings = await loadSettings()
             this.settingsRev = getUiState().settingsRev
             this.applyShowBalance(this.settings)
@@ -1748,6 +1774,26 @@ export default {
     flex-direction: column;
     background-color: #16161a;
     position: relative;
+}
+
+/* 启动异常条：写在页面最后一个兄弟节点上，按兄弟顺序盖在最上层（本框架没有 z-index） */
+.ix-booterr {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 936px;
+    height: 44px;
+    flex-direction: row;
+    align-items: center;
+    justify-content: center;
+    background-color: #7f1d1d;
+}
+
+.ix-booterrtxt {
+    font-size: 13px;
+    color: #ffe4e6;
+    lines: 1;
+    text-overflow: ellipsis;
 }
 
 /* ---------- 图片查看器 ---------- */

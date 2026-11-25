@@ -1,5 +1,5 @@
 import { createApp } from './lib/app.js'
-import { log, initLog } from './services/platform.js'
+import { log, initLog, initPlatform, platformInfo } from './services/platform.js'
 import { APP_VERSION } from './lib/appversion.js'
 import { plan, setFit, DESIGN_W } from './lib/fit.js'
 
@@ -9,10 +9,37 @@ export default createApp({
   // 会在 onLaunch 里被覆盖成 plan() 的 viewPort（恒 936）。
   setViewPort: 0,
   onLaunch(options) {
+    // 先探测宿主模块 fs / global。老固件、模拟器（HaaS UI 1.4.0）没有这两个模块，
+    // 以前是顶层静态 import → 模块初始化阶段就抛，整页白/黑屏且无日志；
+    // 现在改成运行时探测 + 降级，应用照常起来（P5「打开是黑的」就是这条）。
+    initPlatform().then(() => {
+      const pi = platformInfo()
+      log('platform', 'fs=' + (pi.fs ? 1 : 0) + ' global=' + (pi.global ? 1 : 0) +
+        (pi.err ? ' err=' + pi.err : ''))
+    })
     // 日志初始化放最前面：后面每个页面出问题都要靠这份日志定位。
     // 不 await —— 首帧不该等文件 IO，sink 是同步设好的，await 之后的只有回灌旧日志。
     initLog(APP_VERSION)
     log('app launch', JSON.stringify(options || {}))
+
+    // 机型能力快照：遇到「某机型打开是黑的」这类工单，第一眼看的就是这行。
+    // 没有它就只能在 936×280 上猜；有它至少能确认 env 报的是不是 960×266 / 800×480。
+    try {
+      const e2 = ($falcon && $falcon.env) || {}
+      // env 里还可能藏着真实屏宽（screenWidth / windowWidth / panelWidth…），
+      // 光记 deviceWidth/Height 不够：P5 那台报的是 800×480（DIP 兜底值），
+      // 真正该用哪个字段只能把 key 全打出来，下次反馈一眼就能比对。
+      const ks = []
+      for (const k in e2) ks.push(k)
+      log('cap', 'env=' + e2.deviceWidth + 'x' + e2.deviceHeight +
+        ' model=' + (e2.deviceModel || e2.model || '?') +
+        ' fw=' + (e2.version || e2.systemVersion || '?') +
+        ' vp=' + (typeof this.setViewPort === 'function' ? 1 : 0) +
+        ' jsapi=' + ($falcon && $falcon.jsapi ? 1 : 0) +
+        ' keys=' + ks.slice(0, 40).join('|'))
+    } catch (err) {
+      log('cap', 'error ' + String((err && err.message) || err))
+    }
 
     // 多分辨率自适应 —— 路线 A：宽度铺满 + 纵向重排。
     // 宽度交给 setViewPort(936)：框架把 936 逻辑 px 等比铺满真实宽 W（无黑边）。
@@ -46,5 +73,14 @@ export default createApp({
   },
   onHide() {
     log('app hide')
+  },
+  // 框架抛上来的运行期异常：落盘一份。某些机型黑屏但拿不到任何日志，
+  // 有了这条至少能看到「是不是 JS 报错、错在哪一行」。
+  onError(err) {
+    try {
+      const msg = String((err && (err.message || err)) || err)
+      const stack = String((err && err.stack) || '').slice(0, 260)
+      log('app error', msg + (stack ? ' | ' + stack : ''))
+    } catch (e) { /* 日志本身出错不能再抛 */ }
   }
 })

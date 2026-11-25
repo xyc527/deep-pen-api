@@ -5,7 +5,7 @@
 // 直接就是扁平设置；老的双槽文件在读取时由 lib/settings.js 的 unwrapDoc 拆开，
 // 读到就顺手改写成新结构。
 
-import { readText, readTextEx, writeText, writeTextEx, ensureAppDir, joinPath, exists, logLine } from './platform.js'
+import { readText, readTextEx, writeText, writeTextEx, ensureAppDir, joinPath, exists, logLine, platformReady } from './platform.js'
 import { storageGet, storageSet, storageAvailable } from './storage.js'
 import { normalizeSettings, unwrapDoc } from '../lib/settings.js'
 import { pruneNotes } from '../lib/memory.js'
@@ -39,6 +39,8 @@ function mirror(name, text) {
 }
 
 async function readDoc(file, name, retries) {
+  // 等宿主模块探测完（fs 可能是运行时才拿到的，老固件/模拟器还可能没有）
+  await platformReady()
   if (await exists(file)) {
     const r = await readTextEx(file, retries || 3)
     if (r.ok && r.text) return r.text

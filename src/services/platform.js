@@ -7,20 +7,60 @@
 //  - 冷启动第一次 readFile 经常失败（文件系统未就绪），要重试。
 //  - execShell（global.Global）无回显、异步返回 boolean，命令产物要重定向到文件再读。
 
-import fs from 'fs'
-import globalModule from 'global'
 import { logLine, seedLog, setLogSink, flushNow, logText, logTail, logStats } from '../lib/logfile.js'
 import { planWrites, describeWriteFail } from '../lib/writeplan.js'
 import { mkdirChain } from '../lib/paths.js'
 import { storageKind, storageApiNames } from './storage.js'
 
+// 注意：**绝不要**在模块顶层 `import fs from 'fs'` / `import global from 'global'`。
+// 这两个是宿主注入的原生模块，不是每个运行体都有：本机模拟器（HaaS UI 1.4.0，
+// apiVersion=1 —— 与 P5 工单里的系统版本一致）就没有，静态 import 会在**模块初始化
+// 阶段**抛错，整页白/黑屏、连一行日志都留不下（P5「打开是黑的」就是这个症状）。
+// try/catch 救不了，因为 import 求值早于任何语句；只能改成运行时动态探测，
+// 拿不到就退到空实现，页面照常渲染（写盘降级为 shell 或不落盘）。
+let _fs = null
+let _gmod = null
+let _ready = false
+let _readyPromise = null
+let _initErr = ''
+
+export function platformInfo() {
+  return { ready: _ready, fs: !!_fs, global: !!_gmod, err: _initErr }
+}
+
+// 幂等：app.onLaunch 里点火一次，页面/存储层用 platformReady() 等它
+export function initPlatform() {
+  if (_readyPromise) return _readyPromise
+  _readyPromise = (async () => {
+    let fsErr = ''
+    let gErr = ''
+    try {
+      const m = await import('fs')
+      _fs = (m && m.default) || m || null
+    } catch (e) { fsErr = errText(e) }
+    try {
+      const m2 = await import('global')
+      _gmod = (m2 && m2.default) || m2 || null
+    } catch (e) { gErr = errText(e) }
+    _initErr = (fsErr ? 'fs=' + fsErr + ';' : '') + (gErr ? 'global=' + gErr : '')
+    _ready = true
+    return _ready
+  })()
+  return _readyPromise
+}
+
+export function platformReady() {
+  return _readyPromise || Promise.resolve(false)
+}
+
 export const APP_TAG = 'DP'
 
 let _g = null
 export function getGlobal() {
-  if (!_g) {
-    try { _g = new globalModule.Global() } catch (e) { _g = null }
-  }
+  if (_g) return _g
+  // 运行体没注入 global 模块（模拟器 / 旧固件）：直接降级，别每次调用都白试一遍
+  if (!_gmod) return null
+  try { _g = new _gmod.Global() } catch (e) { _g = null }
   return _g
 }
 
@@ -80,7 +120,9 @@ export function ensureAppDir(sub) {
   let lastErr = ''
   for (let i = 0; i < list.length; i++) {
     try {
-      fs.mkdir(list[i])
+      // 没有 fs 模块的运行体（模拟器/旧固件）：这里不能抛，抛了整页就没了
+      if (!_fs || typeof _fs.mkdir !== 'function') { lastErr = 'fs.mkdir 不可用'; break }
+      _fs.mkdir(list[i])
     } catch (e) {
       const msg = errText(e)
       if (!isExistErr(msg)) lastErr = list[i] + ' :: ' + msg
@@ -102,6 +144,9 @@ let _logReady = false
 export async function initLog(version) {
   if (_logReady) return true
   _logReady = true
+  // 先等宿主模块探测完：没有 fs 的机型上后面每一步都会失败，
+  // 但绝不能因此中断启动（日志退化成只有 console）
+  await platformReady()
   // 目录不在时 writeFile 不报错也不落盘（本机特性），所以日志目录要先建好
   ensureAppDir()
   setLogSink((text) => writeTextEx(appLogPath(), text).ok)
@@ -112,7 +157,7 @@ export async function initLog(version) {
   // 换机型出问题时，这一行就能直接看出"写不进去"是缺 API 还是别的原因。
   logLine('I', 'env ' + envDump())
   try {
-    const old = await fs.readFile(appLogPath())
+    const old = _fs && typeof _fs.readFile === 'function' ? await _fs.readFile(appLogPath()) : null
     if (old) seedLog(String(old))   // seedLog 会把旧内容插到最前面
   } catch (e) { /* 首次启动没有旧日志，正常 */ }
   flushNow()
@@ -183,7 +228,8 @@ export async function readTextEx(path, retries) {
   let lastErr = ''
   for (let i = 0; i < n; i++) {
     try {
-      const v = await fs.readFile(path)
+      if (!_fs || typeof _fs.readFile !== 'function') return { ok: false, text: null, error: 'fs 不可用' }
+      const v = await _fs.readFile(path)
       if (v !== null && v !== undefined) return { ok: true, text: String(v), error: '' }
       lastErr = 'empty'
     } catch (e) {
@@ -207,8 +253,8 @@ let _writeLogged = ''
 function availableWrites() {
   const av = {}
   try {
-    if (fs && typeof fs.writeFile === 'function') av['fs.writeFile'] = true
-    if (fs && typeof fs.writeFileSync === 'function') av['fs.writeFileSync'] = true
+    if (_fs && typeof _fs.writeFile === 'function') av['fs.writeFile'] = true
+    if (_fs && typeof _fs.writeFileSync === 'function') av['fs.writeFileSync'] = true
   } catch (e) { /* fs 本身异常，只剩 shell */ }
   const g = getGlobal()
   if (g && typeof g.execShell === 'function') av.shell = true
@@ -228,10 +274,10 @@ function detectWriteBackend() {
 function fsApiKeys() {
   const out = []
   try {
-    for (const k in fs) out.push(k)
+    for (const k in _fs) out.push(k)
   } catch (e) { /* 宿主对象可能不可枚举 */ }
   try {
-    const names = Object.getOwnPropertyNames(fs)
+    const names = Object.getOwnPropertyNames(_fs)
     for (let i = 0; i < names.length; i++) if (out.indexOf(names[i]) < 0) out.push(names[i])
   } catch (e) { /* 忽略 */ }
   return out
@@ -283,12 +329,12 @@ function callFsWrite(fn) {
 // 返回 null 表示这条通道在这台设备上不存在
 function runWrite(backend, path, text) {
   if (backend === 'fs.writeFile') {
-    if (typeof fs.writeFile !== 'function') return null
-    return callFsWrite(() => fs.writeFile(path, text))
+    if (!_fs || typeof _fs.writeFile !== 'function') return null
+    return callFsWrite(() => _fs.writeFile(path, text))
   }
   if (backend === 'fs.writeFileSync') {
-    if (typeof fs.writeFileSync !== 'function') return null
-    return callFsWrite(() => fs.writeFileSync(path, text))
+    if (!_fs || typeof _fs.writeFileSync !== 'function') return null
+    return callFsWrite(() => _fs.writeFileSync(path, text))
   }
   if (backend === 'shell') return writeViaShell(path, text)
   return null
@@ -365,7 +411,7 @@ export async function removeFile(path) {
 
 export async function exists(path) {
   try {
-    const v = await fs.exists(path)
+    const v = _fs && typeof _fs.exists === 'function' ? await _fs.exists(path) : null
     // 有固件把 fs.exists 实现成占位对象（返回 {tip:"FileModule.exists"}），
     // 那是真值 —— 直接 !! 会永远判"存在"，后面读不到又去重试，白等 1.2s。
     if (typeof v === 'boolean') return v
@@ -376,7 +422,7 @@ export async function exists(path) {
 
 export async function stat(path) {
   try {
-    const st = await fs.stat(path)
+    const st = _fs && typeof _fs.stat === 'function' ? await _fs.stat(path) : null
     if (!st) return null
     // 本机 stat 结构体字段是 mtimeMs/atimeMs（见 fs 文档 3.4），没有 mtime。
     // 直接读 st.mtime 会拿到 undefined → 照片全部 mtime=0 → "最新在前"排序失效、
@@ -392,7 +438,7 @@ export async function stat(path) {
 }
 
 export async function readdir(path) {
-  try { return await fs.readdir(path) } catch (e) { return null }
+  try { return _fs && typeof _fs.readdir === 'function' ? await _fs.readdir(path) : null } catch (e) { return null }
 }
 
 // 轮询等待文件出现且非空（等 shell 命令产物）
