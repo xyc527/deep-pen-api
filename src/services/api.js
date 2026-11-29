@@ -16,7 +16,8 @@
 //
 // 平台契约（真机验证）：execShell 无回显，一切产物靠文件落地 + 轮询。
 
-import { execShell, readText, writeText, writeTextVerified, removeFile, exists, ensureAppDir, joinPath, shq, sleep } from './platform.js'
+import { execShell, readText, writeText, writeTextVerified, removeFile, exists, ensureAppDir, joinPath, shq, sleep, shellWorks } from './platform.js'
+import { nativeRequest } from './httpnative.js'
 import { logLine } from '../lib/logfile.js'
 import { parseSse, readChunk } from '../lib/sse.js'
 import { holidaySources, parseHolidayPayload, HOLIDAY_UA } from '../lib/holiday.js'
@@ -42,6 +43,53 @@ function apiErr(code, message, raw) {
   e.code = code
   e.raw = raw
   return e
+}
+
+// ---- 传输通道选择 ----
+// 有 execShell 的机型走 curl（真流式、有状态码）；A7/P5 这类没有 shell 的
+// 运行体起不了 curl，改走框架 http 桥 —— 一次性响应、拿不到状态码，
+// 但至少能说话（见 services/httpnative.js 顶部的能力说明）。
+//
+// 判据不能只看「方法存不存在」：桌面模拟器的 global 是桩，execShell 恒返回 false，
+// 只看 typeof 会误判成能跑 curl，然后卡在「请求体没写进存储」。platform.js 的
+// shellWorks() 会真发一条 `true` 验证并缓存结果。
+async function useNative() {
+  return !shellWorks()
+}
+
+function apiUrl(baseUrl, path) {
+  return String(baseUrl || '').replace(/\/+$/, '') + path
+}
+
+function nativeHeaders(apiKey, extra) {
+  const h = {}
+  if (apiKey) h['Authorization'] = 'Bearer ' + String(apiKey)
+  h['Content-Type'] = 'application/json'
+  if (extra) for (const k in extra) h[k] = extra[k]
+  return h
+}
+
+// 原生通道的 GET：拿到 body 就返回，状态码靠 errorMessage 里的 resCode 还原
+async function nativeGet(url, opts) {
+  const options = opts || {}
+  const r = await nativeRequest({
+    url: url,
+    method: 'GET',
+    headers: nativeHeaders(options.apiKey, options.headers),
+    timeoutMs: options.timeoutMs || 15000
+  })
+  if (!r.status) throw apiErr('NETWORK', r.error || '无法连接服务器')
+  if (r.status !== 200) throw apiErr('HTTP_' + r.status, explainError(r.status, r.body), r.body)
+  return r.body
+}
+
+async function nativeListModels(opts, timeoutMs) {
+  const body = await nativeGet(apiUrl(opts.baseUrl, '/models'), { apiKey: opts.apiKey, timeoutMs: timeoutMs })
+  let obj = null
+  try { obj = JSON.parse(body) } catch (e) { throw apiErr('PARSE', '模型列表无法解析', body) }
+  const arr = Array.isArray(obj.data) ? obj.data : []
+  return arr.map((m) => ({ id: String(m && m.id || ''), owned: String(m && m.owned_by || '') }))
+    .filter((m) => m.id)
 }
 
 // HTTP/业务错误 → 人话
@@ -168,6 +216,7 @@ async function readStatus(files) {
 // 列模型：设置页「扫描可用模型」与引导页「测试连接」共用
 export async function listModels(opts) {
   const timeoutMs = opts.timeoutMs || 15000
+  if (await useNative()) return await nativeListModels(opts, timeoutMs)
   const files = await buildCurl({
     baseUrl: opts.baseUrl, apiKey: opts.apiKey, path: '/models',
     method: 'GET', timeoutMs: timeoutMs, body: null
@@ -204,6 +253,7 @@ export function balanceEndpoint(baseUrl) {
 // serverTime 来自响应头 Date，用于校准设备时钟（峰谷判定完全依赖"现在几点"）。
 export async function fetchBalance(opts) {
   const timeoutMs = opts.timeoutMs || 8000
+  if (await useNative()) return await nativeBalance(opts, timeoutMs)
   const files = await buildCurl({
     url: balanceEndpoint(opts.baseUrl),
     apiKey: opts.apiKey,
@@ -265,6 +315,36 @@ function num(v) {
   return isFinite(n) ? n : 0
 }
 
+// 原生通道查余额：没有响应头，serverTime 取不到（校时静默跳过，不影响金额显示）
+async function nativeBalance(opts, timeoutMs) {
+  let body = ''
+  try {
+    body = await nativeGet(balanceEndpoint(opts.baseUrl), { apiKey: opts.apiKey, timeoutMs: timeoutMs })
+  } catch (e) {
+    if (e && e.code === 'HTTP_404') throw apiErr('NO_ENDPOINT', '该服务地址没有 /user/balance 接口（余额仅官方地址可用）')
+    throw e
+  }
+  let obj = null
+  try { obj = JSON.parse(body) } catch (e) { throw apiErr('PARSE', '余额返回无法解析') }
+
+  const infos = Array.isArray(obj && obj.balance_infos) ? obj.balance_infos : []
+  let one = null
+  for (let i = 0; i < infos.length; i++) {
+    if (String(infos[i] && infos[i].currency).toUpperCase() === 'CNY') { one = infos[i]; break }
+  }
+  if (!one) one = infos[0] || {}
+
+  return {
+    available: obj && obj.is_available === true,
+    currency: String(one.currency || ''),
+    total: num(one.total_balance),
+    granted: num(one.granted_balance),
+    toppedUp: num(one.topped_up_balance),
+    totalText: String(one.total_balance == null ? '' : one.total_balance),
+    serverTime: 0
+  }
+}
+
 // ---- 法定节假日 ----
 // 解析与数据源在 lib/holiday.js（纯函数，可单测）；这里只负责"把 curl 跑起来"。
 // 拉不到就退回 peak.js 里的内置表，功能不受影响。
@@ -275,6 +355,21 @@ export async function fetchHolidayYear(year, opts) {
   let lastErr = null
   for (let i = 0; i < list.length; i++) {
     const src = list[i]
+    if (await useNative()) {
+      // 原生通道：没有 User-Agent 以外的控制，也不看状态码之外的细节
+      try {
+        const body = await nativeGet(src.url, {
+          headers: { 'User-Agent': HOLIDAY_UA, 'Content-Type': 'application/json' },
+          timeoutMs: timeoutMs
+        })
+        const days = parseHolidayPayload(src.kind, body, year)
+        if (!days) { lastErr = 'EMPTY'; continue }
+        return { year: Number(year), days: days, source: src.kind, url: src.url }
+      } catch (e) {
+        lastErr = (e && e.code) || 'ERR'
+        continue
+      }
+    }
     const files = await buildCurl({
       url: src.url,
       apiKey: '',
@@ -324,12 +419,63 @@ async function waitFlag(files, timeoutMs) {
   return false
 }
 
+// 原生通道的对话：框架桥没有增量回调，只能等整段收完再一次性交给界面。
+// 所以这里强制 stream=false（走非流式的 JSON 返回），并把结果当作「一次到齐的内容」
+// 通过 onContent 推给页面 —— 页面那边的流式写入逻辑对整段文本同样适用。
+async function nativeChat(opts, handlers, timeoutMs) {
+  const body = {}
+  const src = opts.body || {}
+  for (const k in src) body[k] = src[k]
+  body.stream = false
+  // stream_options 只能和 stream=true 同时出现，否则服务端直接 400（params.js 里也写着）
+  delete body.stream_options
+
+  if (opts.shouldCancel && opts.shouldCancel()) throw apiErr('CANCELLED', '已停止')
+  const r = await nativeRequest({
+    url: apiUrl(opts.baseUrl, '/chat/completions'),
+    method: 'POST',
+    headers: nativeHeaders(opts.apiKey),
+    body: body,
+    timeoutMs: timeoutMs
+  })
+  if (opts.shouldCancel && opts.shouldCancel()) throw apiErr('CANCELLED', '已停止')
+  if (!r.status) throw apiErr('NETWORK', r.error || '无法连接服务器')
+  if (r.status !== 200) throw apiErr('HTTP_' + r.status, explainError(r.status, r.body), r.body)
+
+  let obj = null
+  try { obj = JSON.parse(r.body) } catch (e) {
+    throw apiErr('PARSE', '返回内容无法解析' + (r.body ? '：' + String(r.body).slice(0, 120) : ''), r.body)
+  }
+  if (obj && obj.error) throw apiErr('API', (obj.error.message || obj.error.type || '服务端返回错误'))
+
+  const choice = obj && obj.choices && obj.choices[0]
+  const msg = choice && choice.message
+  const content = stripInternalTags((msg && msg.content) || '')
+  const reasoning = stripInternalTags((msg && msg.reasoning_content) || '')
+  const usage = obj.usage || null
+
+  if (reasoning && handlers.onReasoning) handlers.onReasoning(reasoning, reasoning)
+  if (content && handlers.onContent) handlers.onContent(content, content)
+  if (usage && handlers.onUsage) handlers.onUsage(usage)
+
+  const result = {
+    content: content,
+    reasoning: reasoning,
+    usage: usage,
+    finishReason: (choice && choice.finish_reason) || 'stop',
+    status: 200
+  }
+  if (handlers.onFinish) handlers.onFinish(result)
+  return result
+}
+
 // 主入口：发一条对话。
 // handlers: onContent(text, full) / onReasoning(text, full) / onUsage(usage) / onFinish(info)
 // 返回 { content, reasoning, usage, finishReason, status }
 export async function sendChat(opts) {
   const handlers = opts.handlers || {}
   const timeoutMs = opts.timeoutMs || DEFAULT_TIMEOUT_MS
+  if (await useNative()) return await nativeChat(opts, handlers, timeoutMs)
   const files = await buildCurl({
     baseUrl: opts.baseUrl, apiKey: opts.apiKey, path: '/chat/completions',
     method: 'POST', body: opts.body, timeoutMs: timeoutMs
@@ -454,8 +600,23 @@ function explainCurl(errText) {
 // 非流式 POST：一次拿完整 JSON。
 // sendOnce（chat）和 searchWeb（tools/search）共用这段轮询骨架 ——
 // 两者的差别只有路径和返回体解析，没必要各写一遍。
+async function nativePostJson(opts, timeoutMs) {
+  if (opts.shouldCancel && opts.shouldCancel()) throw apiErr('CANCELLED', '已停止')
+  const r = await nativeRequest({
+    url: apiUrl(opts.baseUrl, opts.path),
+    method: 'POST',
+    headers: nativeHeaders(opts.apiKey),
+    body: opts.body,
+    timeoutMs: timeoutMs
+  })
+  if (!r.status) throw apiErr('NETWORK', r.error || '无法连接服务器')
+  if (r.status !== 200) throw apiErr('HTTP_' + r.status, explainError(r.status, r.body), r.body)
+  return { status: r.status, body: r.body }
+}
+
 async function postJson(opts) {
   const timeoutMs = opts.timeoutMs || DEFAULT_TIMEOUT_MS
+  if (await useNative()) return await nativePostJson(opts, timeoutMs)
   const files = await buildCurl({
     baseUrl: opts.baseUrl, apiKey: opts.apiKey, path: opts.path,
     method: 'POST', body: opts.body, timeoutMs: timeoutMs
@@ -550,6 +711,18 @@ export async function sendOnce(opts) {
 export async function fetchJsonGet(url, opts) {
   const options = opts || {}
   const timeoutMs = options.timeoutMs || 8000
+  if (await useNative()) {
+    try {
+      const body = await nativeGet(String(url || ''), {
+        headers: options.userAgent ? { 'User-Agent': options.userAgent } : null,
+        timeoutMs: timeoutMs
+      })
+      return { ok: true, status: 200, body: body, error: '' }
+    } catch (e) {
+      const st = /^HTTP_(\d+)$/.exec((e && e.code) || '')
+      return { ok: false, status: st ? Number(st[1]) : 0, body: '', error: (e && e.message) || 'ERR' }
+    }
+  }
   let files = null
   try {
     files = await buildCurl({

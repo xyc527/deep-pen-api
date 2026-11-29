@@ -74,6 +74,36 @@ export function execShell(cmd) {
   }
 }
 
+// 有没有 shell 通道 = 能不能起 curl。A7（uclibc-a）/ P5 这类旧运行体没有 execShell，
+// 所有网络请求必须改走 $falcon.jsapi.http（见 services/httpnative.js）。
+export function hasShell() {
+  try {
+    const g = getGlobal()
+    return !!(g && typeof g.execShell === 'function')
+  } catch (e) { return false }
+}
+
+// 「方法在」不等于「真能跑」：桌面模拟器的 global 是桩，execShell 恒返回 false。
+// 真发一条 `true` 看返回值（本机同步，约 1ms），结果缓存。
+// api.js（选 curl 还是原生 http）与 imgdl.js（下载图片）都以此为准。
+let _shellOk = null
+export function shellWorks() {
+  if (_shellOk !== null) return _shellOk
+  if (!hasShell()) { _shellOk = false; return false }
+  try { _shellOk = getGlobal().execShell('true') !== false } catch (e) { _shellOk = false }
+  return _shellOk
+}
+
+// 框架自带的 http 桥。没有 fs/shell 的机型靠它出网。
+export function nativeHttp() {
+  try {
+    if (typeof $falcon === 'undefined' || !$falcon) return null
+    const j = $falcon.jsapi
+    const h = j && j.http
+    return h && typeof h.request === 'function' ? h : null
+  } catch (e) { return null }
+}
+
 export function dataDirBase() {
   try {
     // 本机 $dataDir 偶尔带重复斜杠（.../8000000000182399//data），拼出来很难看，

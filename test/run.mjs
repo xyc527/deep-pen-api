@@ -1824,6 +1824,72 @@ function r2(n) {
 }
 
 
+// ---- 原生 HTTP 通道（没有 shell 的机型：A7 / P5）----
+// 参数契约来自 2026-11-29 模拟器实测：header 传对象、data 传对象、成功返回 {result}、
+// 非 2xx 返回 {error:3, result:'{"errorMessage":"...resCode:401"}'}。
+{
+  const calls = []
+  const replies = []
+  globalThis.$falcon = {
+    jsapi: {
+      http: {
+        request(opt) {
+          calls.push(opt)
+          return Promise.resolve(replies.length ? replies.shift() : { result: '{}' })
+        }
+      }
+    }
+  }
+  const api = await import('../src/services/api.js')
+
+  replies.push({ result: '{"data":[{"id":"deepseek-flash","owned_by":"deepseek"}]}' })
+  const models = await api.listModels({ baseUrl: 'https://api.example/v1', apiKey: 'sk-test' })
+  eq(models, [{ id: 'deepseek-flash', owned: 'deepseek' }], 'native: 模型列表解析')
+  eq(calls[0].method, 'GET', 'native: 模型列表用 GET')
+  eq(calls[0].header['Authorization'], 'Bearer sk-test', 'native: Authorization 放进 header 对象')
+  ok(calls[0].data === undefined, 'native: GET 不带 data')
+
+  // 401：桥不 reject，而是 {error:3, result:'{"errorMessage":"...resCode:401"}'}
+  replies.push({ error: 3, result: '{"errorMessage":"curl curl_easy_getinfo failed, res: 0, resCode:401"}' })
+  let bad = null
+  try { await api.listModels({ baseUrl: 'https://api.example/v1', apiKey: 'sk-bad' }) } catch (e) { bad = e }
+  ok(!!bad, 'native: 401 抛错')
+  ok(/401/.test((bad && bad.message) || ''), 'native: 401 文案带状态码', bad && bad.message)
+
+  // 对话：必须强制 stream=false（桥没有增量回调），内容通过 onContent 一次给出
+  replies.push({ result: '{"choices":[{"message":{"content":"你好","reasoning_content":"想一下"},"finish_reason":"stop"}],"usage":{"total_tokens":3}}' })
+  let got = ''
+  let gotReason = ''
+  const r = await api.sendChat({
+    baseUrl: 'https://api.example/v1',
+    apiKey: 'sk-test',
+    body: { model: 'deepseek-flash', messages: [], stream: true, stream_options: { include_usage: true } },
+    handlers: { onContent: (d, full) => { got = full }, onReasoning: (d, full) => { gotReason = full } }
+  })
+  eq(calls[calls.length - 1].data.stream, false, 'native: 对话强制 stream=false')
+  ok(calls[calls.length - 1].data.stream_options === undefined, 'native: 去掉 stream_options（否则 400）')
+  eq(got, '你好', 'native: onContent 一次拿到全文')
+  eq(gotReason, '想一下', 'native: onReasoning 一次拿到全文')
+  eq(r.content, '你好', 'native: sendChat 返回正文')
+  eq(r.finishReason, 'stop', 'native: finish_reason 透传')
+
+  // 取消：请求返回后若已取消，不能再把内容推给页面
+  replies.push({ result: '{"choices":[{"message":{"content":"不该出现"}}]}' })
+  let cancelledErr = null
+  let leaked = ''
+  try {
+    await api.sendChat({
+      baseUrl: 'https://api.example/v1', apiKey: 'sk-test',
+      body: { messages: [] }, shouldCancel: () => true,
+      handlers: { onContent: (d, full) => { leaked = full } }
+    })
+  } catch (e) { cancelledErr = e }
+  ok(cancelledErr && cancelledErr.code === 'CANCELLED', 'native: 已取消时直接中止')
+  eq(leaked, '', 'native: 取消后不推内容')
+
+  delete globalThis.$falcon
+}
+
 console.log('\n' + (fail === 0 ? '✅ 全部通过' : '❌ 有失败') + '：' + pass + ' 项断言，' + fail + ' 项失败')
 if (fail) {
   for (const f of fails) console.log('  ✗ ' + f)

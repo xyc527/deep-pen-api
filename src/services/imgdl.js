@@ -13,7 +13,7 @@
 //     · 轮询只看 flag 文件（fs.stat，异步、无 shell），220ms 一次；
 //     · 队列限并发 2，避免多张图同时起 curl/ffmpeg 抢 CPU。
 
-import { execShell, shq, sleep, stat, readText } from './platform.js'
+import { execShell, shq, sleep, stat, readText, shellWorks } from './platform.js'
 import { normalizeChemUrl } from '../lib/chat.js'
 
 // 本地图片缓存目录（/userdisk 下，升级换包不丢）
@@ -138,6 +138,9 @@ function pump() {
 
 // 一个 URL 的完整流程：写脚本（curl → 转码/改名 → 落 flag）→ 起脚本 → 等 flag
 async function downloadOne(u, key, ext, outPath) {
+  // 没有 shell 的机型（A7/P5）起不了 curl，等 30 秒也是白等：直接判失败，
+  // 界面按「图片加载失败」处理，别把队列和用户时间都耗在这里。
+  if (!shellWorks()) return false
   ensureImgDir()
   const rawPath = IMG_DIR + '/' + key + '.raw'
   const flagPath = IMG_DIR + '/' + key + '.ok'
