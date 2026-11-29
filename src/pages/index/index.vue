@@ -119,7 +119,7 @@
                         <div v-else-if="b.type === 'image'" class="ix-imgblk">
                             <text v-if="!showImages" class="ix-imgload">〔图片：{{ b.alt || '已关闭图片显示' }}〕</text>
                             <image v-else-if="imgSrc(b.src)" class="ix-msgimg" resize="contain" :src="imgSrc(b.src)" @click="openImage(b.src, b.alt)"></image>
-                            <text v-else-if="imgFail(b.src)" class="ix-imgfail">〔图片加载失败：{{ b.alt || b.src }}〕</text>
+                            <text v-else-if="imgFail(b.src)" class="ix-imgfail" @click="retryImg(b.src)">〔图片加载失败，点击重试〕</text>
                             <text v-else class="ix-imgload">〔图片加载中…〕</text>
                         </div>
                         <div v-else-if="b.type === 'li'" class="ix-lirow">
@@ -274,7 +274,7 @@ import { sendChat, sendOnce, fetchBalance, searchWeb } from '../../services/api.
 import { restoreHoliday, ensureHoliday } from '../../services/holiday.js'
 import { openTextEditor } from '../../services/ime.js'
 import { listPhotos, toDataUrl, launchCamera, photoDirStamp } from '../../services/media.js'
-import { fetchImage, getImagePath, saveToAlbum, probeSize, cropView } from '../../services/imgdl.js'
+import { fetchImage, getImagePath, saveToAlbum, probeSize, cropView, loadFails, knownFail, clearFail } from '../../services/imgdl.js'
 import { navTo, log } from '../../services/platform.js'
 import { isReady } from '../../lib/settings.js'
 import { buildBody, describeBody } from '../../lib/params.js'
@@ -304,14 +304,15 @@ const mapOpenSet = {}
 // imgdl 的 urlCache 缓存，这里只记"是否已下完"用于触发重渲染 / 显示失败占位）
 const imgDone = {}
 // 一张回答里可能同时下好几张图。每下完一张就 $forceUpdate 会把整页重渲染 N 次，
-// 长回答上就是肉眼可见的卡顿 —— 统一攒 260ms 刷一次。
+// 长回答上就是肉眼可见的卡顿 —— 统一攒 400ms 刷一次（原来是 260ms，实测一条会话
+// 里十几张图仍会刷十几次；400ms 能把密集完成的几张并成一次）。
 let imgRefreshTimer = null
 function scheduleImgRefresh(vm) {
     if (imgRefreshTimer) return
     imgRefreshTimer = setTimeout(function () {
         imgRefreshTimer = null
         if (vm && !vm.destroyed) vm.$forceUpdate()
-    }, 260)
+    }, 400)
 }
 // 展开状态一律按消息 id 记账；调用方传消息对象或 id 都能拿到同一个 key。
 // （模板里 v-if 曾写成 srcOpen(m.id)，而方法取的是 m.id → undefined，恒为 false：
@@ -772,6 +773,9 @@ export default {
 
         async loadConvState() {
             this.convs = await loadChats()
+            // 先把「上次失败过的图片地址」读进来：渲染时 knownFail 会直接给失败占位，
+            // 不再把死链重新排一遍队（这是反复打开老会话卡顿的主因）
+            await loadFails()
             if (!this.convs.length) {
                 const c = newConversation()
                 this.convs = [c]
@@ -1615,7 +1619,11 @@ export default {
             const cached = getImagePath(u)
             if (cached) { imgDone[u] = 'ok'; return cached }
             if (imgDone[u]) return '' // 已尝试过（下载中/失败），不重复触发
+            // 半小时内失败过的地址：直接给失败占位，不再排队。没有这一步，
+            // 每次打开同一个会话都要把十几个死链重新试一遍，好图全被堵在后面。
+            if (knownFail(u)) { imgDone[u] = 'err'; return '' }
             imgDone[u] = 'pending'
+            log('img', 'trig ' + u.slice(0, 44))
             const self = this
             setTimeout(function () {
                 fetchImage(u).then(function (r) {
@@ -1627,6 +1635,16 @@ export default {
         },
         imgFail(src) {
             return imgDone[String(src || '')] === 'err'
+        },
+        // 失败的图点一下重试：清掉失败标记，$forceUpdate 让 imgSrc 重新排一次下载。
+        // 没有这个入口的话，一张图失败后只能重开会话才能再试（随机图 API 本来就是
+        // 时通时不通，用户手里应该有"再试一次"的按钮）。
+        retryImg(src) {
+            const u = String(src || '')
+            if (!u) return
+            delete imgDone[u]
+            clearFail(u)   // 同时清掉"失败记忆"，否则下一帧又被判成失败
+            this.$forceUpdate()
         },
         graphLabel(b) {
             const l = String(b.lang || '').toLowerCase()

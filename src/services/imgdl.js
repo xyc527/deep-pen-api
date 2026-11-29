@@ -13,7 +13,7 @@
 //     · 轮询只看 flag 文件（fs.stat，异步、无 shell），220ms 一次；
 //     · 队列限并发 2，避免多张图同时起 curl/ffmpeg 抢 CPU。
 
-import { execShell, shq, sleep, stat, readText, shellWorks } from './platform.js'
+import { execShell, shq, sleep, stat, readText, writeText, shellWorks, log } from './platform.js'
 import { normalizeChemUrl } from '../lib/chat.js'
 
 // 本地图片缓存目录（/userdisk 下，升级换包不丢）
@@ -27,7 +27,10 @@ const urlCache = {}
 const inflight = {}
 // 下载队列（限并发，避免一次回答里的图同时起一堆 curl/ffmpeg）
 const queue = []
-const MAX_PARALLEL = 2
+// 并发数：一条回答带十几张图时，2 并发会让最后几张等上好几分钟（真机实测：
+// 13 个不同 URL 跑了 135 秒还没下完）。提到 6 —— curl 是 IO 密集型，多开几个
+// 对这颗 CPU 压力很小；真正吃 CPU 的转码已经 nice -n 10 让路了。
+const MAX_PARALLEL = 6
 let active = 0
 // 缓存目录只建一次（旧实现每张图都要 mkdir + rm 两条 shell）
 let dirReady = false
@@ -39,6 +42,76 @@ function ensureImgDir() {
   if (dirReady) return
   dirReady = true
   execShell('mkdir -p ' + shq(IMG_DIR) + ' 2>/dev/null; true')
+}
+
+// 失败记忆：随机图 API 本来就是时通时不通，一条回答里十几个地址往往只有几个能下。
+// 不记失败的话，**每次打开这个会话都会把死链重新试一遍**：6 个并发槽全被这些
+// 必然失败的任务占住，好图排在后面出不来 —— 用户看到的就是"打开就卡好一会"。
+// 记在 imgcache/fails.json，半小时后自动重试一次（网络环境可能变了），
+// 用户点「点击重试」也会立刻清掉这条记录。
+const FAIL_TTL = 30 * 60 * 1000
+const failCache = {}
+let failLoaded = false
+let failDirty = false
+let failTimer = null
+
+export async function loadFails() {
+  if (failLoaded) return
+  failLoaded = true
+  try {
+    const txt = await readText(IMG_DIR + '/fails.json')
+    const obj = JSON.parse(txt || '{}')
+    const now = Date.now()
+    for (const k in obj) {
+      const t = Number(obj[k]) || 0
+      if (!t || now - t >= FAIL_TTL) continue
+      const u = normalizeChemUrl(k)
+      // 磁盘上其实已经有这张图（可能是失败记录写下之后又下成功了，或者上次
+      // 只是网络抖动）→ 直接当缓存命中，不能让它顶着"加载失败"占位。
+      const key = urlKey(u)
+      const ext = guessExt(u)
+      const outPath = IMG_DIR + '/' + key + '.' + (ext === 'webp' || ext === 'img' ? 'png' : ext)
+      if (await existsNonEmpty(outPath)) {
+        urlCache[u] = 'file://' + outPath
+        continue
+      }
+      failCache[u] = t
+    }
+  } catch (e) { /* 没有记录文件是常态 */ }
+}
+
+function flushFails() {
+  if (failTimer) return
+  failTimer = setTimeout(function () {
+    failTimer = null
+    if (!failDirty) return
+    failDirty = false
+    try { writeText(IMG_DIR + '/fails.json', JSON.stringify(failCache)) } catch (e) {}
+  }, 1500)
+}
+
+function markFail(u) {
+  failCache[u] = Date.now()
+  failDirty = true
+  flushFails()
+}
+
+// 渲染时同步查询：这张图最近失败过吗（失败过就别再排队了，直接显示重试入口）
+export function knownFail(url) {
+  const u = normalizeChemUrl(String(url || ''))
+  const t = failCache[u]
+  if (!t) return false
+  if (Date.now() - t >= FAIL_TTL) { delete failCache[u]; return false }
+  return true
+}
+
+// 用户点「点击重试」：清掉失败记录，立刻允许重新下载
+export function clearFail(url) {
+  const u = normalizeChemUrl(String(url || ''))
+  if (!failCache[u]) return
+  delete failCache[u]
+  failDirty = true
+  flushFails()
 }
 
 // URL → 本地文件名（用 URL 的稳定哈希，避免非法字符/过长）
@@ -92,7 +165,7 @@ export async function fetchImage(url) {
   // 已在下载中，等它完成
   if (inflight[u]) {
     const done = await inflight[u]
-    if (done) return { ok: true, path: fileUrl }
+    if (done && done.ok) return { ok: true, path: fileUrl }
     return { ok: false, error: '图片下载失败' }
   }
 
@@ -106,11 +179,14 @@ export async function fetchImage(url) {
   })
   inflight[u] = job
   try {
-    const ok = await job
-    if (ok) {
+    const r = await job
+    if (r && r.ok) {
       urlCache[u] = fileUrl
       return { ok: true, path: fileUrl }
     }
+    // 只记「明确失败」（curl 跑完但没产出文件）。等超时的不记：那种情况后台
+    // 往往还在往下走，下好了下次打开就该直接显示，记成失败反而要等半小时。
+    if (r && r.hard) markFail(u)
     return { ok: false, error: '图片下载失败' }
   } finally {
     delete inflight[u]
@@ -124,13 +200,13 @@ function pump() {
   active++
   // 关键：把 shell 调用放到下一轮事件循环，别在渲染函数里同步执行
   setTimeout(function () {
-    item.run().then(function (ok) {
+    item.run().then(function (r) {
       active--
-      item.resolve(ok)
+      item.resolve(r || { ok: false, hard: false })
       pump()
     }).catch(function () {
       active--
-      item.resolve(false)
+      item.resolve({ ok: false, hard: false })
       pump()
     })
   }, 0)
@@ -140,19 +216,42 @@ function pump() {
 async function downloadOne(u, key, ext, outPath) {
   // 没有 shell 的机型（A7/P5）起不了 curl，等 30 秒也是白等：直接判失败，
   // 界面按「图片加载失败」处理，别把队列和用户时间都耗在这里。
-  if (!shellWorks()) return false
+  if (!shellWorks()) { log('imgdl', 'no-shell skip ' + key); return { ok: false, hard: false } }
   ensureImgDir()
   const rawPath = IMG_DIR + '/' + key + '.raw'
   const flagPath = IMG_DIR + '/' + key + '.ok'
   const shPath = IMG_DIR + '/dl_' + key + '.sh'
 
-  // curl 失败也要落 flag，否则 JS 要白等 30 秒
-  const convert = (ext === 'webp' || ext === 'img')
-    ? 'ffmpeg -y -i ' + shq(rawPath) + ' -frames:v 1 ' + shq(outPath) + ' 2>/dev/null'
-    : 'mv -f ' + shq(rawPath) + ' ' + shq(outPath) + ' 2>/dev/null'
-  // curl 非 0（超时/断网）时文件可能是半截，必须丢掉；否则 <image> 解码失败且不报错
+  // 转码/缩放策略（0.2.53）：
+  //   · webp / 类型未知 → 必须 ffmpeg 转（<image> 不认 webp）
+  //   · 超过 600KB 的大图 → 缩到 1280 宽再存。随手机图动辄 2000px/3MB，
+  //     解码一次要 8MB 位图，笔上内存只有 1GB，多图会话很容易把它拖卡
+  //   · gif 保持原样（转了会丢动画）
+  //   · 其余小图直接改名，不浪费 CPU
+  // ffmpeg 一律 nice -n 10：转码不能跟界面抢 CPU，否则图出来了但界面拖不动。
+  const finalExt = String(outPath).split('.').pop()
+  const tmpPath = IMG_DIR + '/' + key + '.out.' + finalExt
+  const sizeCap = 600 * 1024
+  const maxW = 1280
+  const convert = [
+    'SZ=$(wc -c < ' + shq(rawPath) + ' 2>/dev/null)',
+    'NEED=0',
+    'if [ "' + ext + '" = "webp" ] || [ "' + ext + '" = "img" ]; then NEED=1; fi',
+    'if [ "$SZ" -gt ' + sizeCap + ' ] 2>/dev/null; then NEED=1; fi',
+    'if [ "' + ext + '" = "gif" ]; then NEED=0; fi',
+    'if [ "$NEED" = "1" ]; then',
+    '  nice -n 10 ffmpeg -y -i ' + shq(rawPath) + ' -vf "scale=min(' + maxW + '\\,iw):-2" -frames:v 1 ' + shq(tmpPath) + ' 2>/dev/null && mv -f ' + shq(tmpPath) + ' ' + shq(outPath) + ' || { rm -f ' + shq(tmpPath) + '; mv -f ' + shq(rawPath) + ' ' + shq(outPath) + '; }',
+    'else',
+    '  mv -f ' + shq(rawPath) + ' ' + shq(outPath),
+    'fi'
+  ].join('\n')
+  // 超时策略：**不按总时长判断**。以前用 --max-time 25 一刀切，几 MB 的大图在网络
+  // 稍慢时会被当成失败砍掉（用户看到"图片加载失败"，其实图是好的）。
+  // 改成 curl 的停滞判定：--speed-limit 2KB + --speed-time 15s —— 连续 15 秒低于
+  // 2KB/s 才算死连接；只要还在往下走就一直下。--max-time 120 只是兜底，
+  // 防止某个服务端无限慢速滴水把我们钉死。
   const script = '#!/bin/sh\n' +
-    'curl -sS -L --connect-timeout 8 --max-time 25 -o ' + shq(rawPath) + ' ' + shq(u) + ' 2>/dev/null\n' +
+    'nice -n 10 curl -sS -L --connect-timeout 5 --max-time 120 --speed-limit 2048 --speed-time 15 -o ' + shq(rawPath) + ' ' + shq(u) + ' 2>/dev/null\n' +
     'if [ $? -eq 0 ] && [ -s ' + shq(rawPath) + ' ]; then\n' + convert + '\nfi\n' +
     'rm -f ' + shq(rawPath) + '\n' +
     'printf 1 > ' + shq(flagPath) + '\n' +
@@ -160,21 +259,29 @@ async function downloadOne(u, key, ext, outPath) {
 
   // 一条命令：写脚本 + 后台起脚本。setsid 让 curl 脱离当前的 app 进程组，
   // 页面切走/被杀也不影响已经开始的下载。
-  execShell('printf %s ' + shq(script) + ' > ' + shq(shPath) + '; setsid sh ' + shq(shPath))
+  const spawnRc = execShell('printf %s ' + shq(script) + ' > ' + shq(shPath) + '; setsid sh ' + shq(shPath))
+  log('imgdl', 'spawn ' + key + ' rc=' + spawnRc + ' len=' + script.length)
 
-  const deadline = Date.now() + 30000
+  // JS 侧最多等 60 秒：超过说明这张图明显异常，先把并发槽让给别的图。
+  // 注意 curl 是 setsid 起的独立进程，**放弃等待不等于中止下载** —— 它跑完仍会
+  // 把文件写好，下次打开这个会话就直接命中本地缓存（不用再等一次网络）。
+  const deadline = Date.now() + 60000
   const epoch = cacheEpoch
+  let sawFlag = false
   while (Date.now() < deadline) {
     // 用户点了「清理已下载图片」：这一轮结果作废，别再等下去
-    if (cacheEpoch !== epoch) return false
-    if (await existsNonEmpty(flagPath)) break
-    await sleep(220)
+    if (cacheEpoch !== epoch) return { ok: false, hard: false }
+    if (await existsNonEmpty(flagPath)) { sawFlag = true; break }
+    await sleep(300)
   }
   const ok = await existsNonEmpty(outPath)
+  // flag 落了却没有文件 = curl/转码确实失败（hard）；连 flag 都没等到 = 我们
+  // 自己等不及了，后台可能还在下（soft，不记失败）
+  const hard = sawFlag && !ok
   // flag 留着也没用，下一次同名会覆盖；这里顺手清掉，失败也不管
   execShell('rm -f ' + shq(flagPath) + ' 2>/dev/null; true')
   if (!ok) dirReady = false // 目录可能被清掉了，下次重建
-  return ok
+  return { ok: ok, hard: hard }
 }
 
 // ---------- 保存到相册 ----------
@@ -306,6 +413,11 @@ export async function clearImageCache() {
   }
   const ks3 = Object.keys(sizeCache)
   for (let i = 0; i < ks3.length; i++) delete sizeCache[ks3[i]]
+  // 失败记忆一起清：用户点「清理」的语义就是"从头再来"，不能让内存里那份
+  // 还把图钉在「加载失败」上（fails.json 也会被下面的 rm 删掉）
+  const ks4 = Object.keys(failCache)
+  for (let i = 0; i < ks4.length; i++) delete failCache[ks4[i]]
+  failDirty = false
   // viewSeq 不重置：查看器的文件名靠它自增，重名会让 <image> 认成同一张不刷新
   const wipe = 'rm -rf ' + shq(IMG_DIR) + '/* 2>/dev/null; true'
   execShell(wipe)
